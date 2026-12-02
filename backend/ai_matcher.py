@@ -176,13 +176,29 @@ def match_knowledge_points(config, course_name: str, video_name: str,
     choices = data.get("choices") or []
     if not choices:
         raise AIMatcherError("AI 接口未返回 choices")
-    content = _content_text(choices[0].get("message") or {})
+    choice = choices[0]
+    message = choice.get("message") or {}
+    content = _content_text(message)
+    reasoning = message.get("reasoning_content") or ""
+    usage = data.get("usage") or {}
+    finish_reason = choice.get("finish_reason")
+    log.info(
+        "AI response finish_reason=%s content_len=%d reasoning_len=%d usage=%s",
+        finish_reason, len(content or ""), len(reasoning), usage,
+    )
+    if not content and reasoning:
+        # 部分推理模型在截断时会只返回 reasoning_content
+        content = reasoning
+    if not content:
+        raise AIMatcherError(
+            f"AI 返回内容为空（finish_reason={finish_reason}，"
+            "可能是推理 token 耗尽，请调大 AI_MAX_TOKENS）"
+        )
     parsed = _extract_json(content)
     matches = parsed.get("matches")
     if not isinstance(matches, list):
         raise AIMatcherError("AI 返回缺少 matches 数组")
 
-    usage = data.get("usage") or {}
     model = data.get("model") or config.ai_model
     log.info(
         "AI auto-link model=%s nodes=%d segments=%d matches=%d usage=%s",

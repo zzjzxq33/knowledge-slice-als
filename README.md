@@ -112,8 +112,8 @@ AI_MODEL=qwen2.5:7b
 通用项：
 
 - `AI_JSON_MODE=1` — 使用 `response_format` 强制 JSON；不支持时自动降级重试
-- `AI_TIMEOUT=180` — 单次请求读超时（秒）
-- `AI_MAX_TOKENS=8192`
+- `AI_TIMEOUT=180` — 单次请求读超时（秒）；推理模型建议 600
+- `AI_MAX_TOKENS=8192` — 推理模型（如 `deepseek-flash` / `deepseek-reasoner`）建议 32768，避免推理 token 占满后没有最终 JSON
 - `AI_MAX_INPUT_CHARS=120000` — 文字稿过长时提示，避免静默截断
 
 注意：AI 分析会产生服务商费用；自动关联会替换该视频此前的 AI 关联，手动关联保留。
