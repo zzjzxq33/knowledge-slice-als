@@ -412,6 +412,86 @@ class ApiTest(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 404)
 
+    def test_node_segment_links(self):
+        graph_url = f"/api/courses/{self.course_id}/graph/import"
+        self.assertEqual(self.client.post(graph_url, json=self._graph_payload()).status_code, 201)
+        graph = self.client.get(f"/api/courses/{self.course_id}/graph").get_json()["graph"]
+
+        video = self.root / "link.mp4"
+        make_test_video(video, seconds=2)
+        job = self._upload(video)
+        self._wait_complete(job["id"])
+        result = self.client.get(f"/api/transcriptions/{job['id']}/result").get_json()
+        segment = result["segments"][0]
+
+        url = f"/api/courses/{self.course_id}/graph/nodes/p1/links"
+        resp = self.client.post(url, json={"job_id": job["id"], "segment_id": 0})
+        self.assertEqual(resp.status_code, 201, resp.get_json())
+        link = resp.get_json()
+        self.assertEqual(link["job_id"], job["id"])
+        self.assertEqual(link["job_name"], "link.mp4")
+        self.assertEqual(link["text"], segment["text"])
+        self.assertAlmostEqual(link["start_time"], segment["start"], places=2)
+        self.assertAlmostEqual(link["end_time"], segment["end"], places=2)
+
+        self.assertEqual(len(self.client.get(url).get_json()["links"]), 1)
+        # 重复关联幂等
+        self.client.post(url, json={"job_id": job["id"], "segment_id": 0})
+        self.assertEqual(len(self.client.get(url).get_json()["links"]), 1)
+        # 重新导入相同 external_id 图谱，关联保留
+        self.client.post(graph_url, json=self._graph_payload())
+        self.assertEqual(len(self.client.get(url).get_json()["links"]), 1)
+
+        # 重新导入不含 p1 的图谱，对应关联被清理
+        replacement = {
+            "graph": {"name": "替换图谱"},
+            "nodes": [{"id": "root", "name": "线性代数"}],
+            "edges": [],
+        }
+        self.client.post(graph_url, json=replacement)
+        store = self.app.extensions["store"]
+        self.assertEqual(store.list_node_links(graph["id"], "p1"), [])
+
+        # 恢复图谱后重新关联，测试删除
+        self.client.post(graph_url, json=self._graph_payload())
+        resp = self.client.post(url, json={"job_id": job["id"], "segment_id": 0})
+        link = resp.get_json()
+        self.assertEqual(self.client.delete(f"{url}/{link['id']}").status_code, 200)
+        self.assertEqual(len(self.client.get(url).get_json()["links"]), 0)
+        self.assertEqual(self.client.delete(f"{url}/{link['id']}").status_code, 404)
+
+        # 参数校验
+        self.assertEqual(
+            self.client.post(url, json={"job_id": job["id"], "segment_id": 99}).status_code, 400
+        )
+        self.assertEqual(
+            self.client.post(url, json={"job_id": "nope", "segment_id": 0}).status_code, 404
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/courses/{self.course_id}/graph/nodes/nope/links",
+                json={"job_id": job["id"], "segment_id": 0},
+            ).status_code,
+            404,
+        )
+        other = self.client.post("/api/courses", json={"name": "其他课程"}).get_json()
+        other_video = self.root / "other.mp4"
+        make_test_video(other_video, seconds=2)
+        other_job = self._upload(other_video, course_id=other["id"])
+        self._wait_complete(other_job["id"])
+        self.assertEqual(
+            self.client.post(
+                url, json={"job_id": other_job["id"], "segment_id": 0}
+            ).status_code,
+            400,
+        )
+
+        # 删除视频会清理其关联
+        self.client.post(url, json={"job_id": job["id"], "segment_id": 0})
+        self.assertEqual(len(self.client.get(url).get_json()["links"]), 1)
+        self.assertEqual(self.client.delete(f"/api/transcriptions/{job['id']}").status_code, 200)
+        self.assertEqual(store.list_node_links(graph["id"], "p1"), [])
+
     def test_delete_course_blocked_when_active(self):
         store = self.app.extensions["store"]
         store.create(

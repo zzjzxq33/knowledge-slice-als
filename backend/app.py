@@ -447,6 +447,69 @@ def create_app(config: Config = None) -> Flask:
             "edges": len(normalized["edges"]),
         }), 201
 
+    @app.get("/api/courses/<course_id>/graph/nodes/<path:external_id>/links")
+    def list_node_links(course_id, external_id):
+        graph = store.get_graph(course_id)
+        if graph is None:
+            return jsonify({"error": "课程还没有知识图谱"}), 404
+        if store.get_graph_node(graph["id"], external_id) is None:
+            return jsonify({"error": "知识点不存在"}), 404
+        return jsonify({"links": store.list_node_links(graph["id"], external_id)})
+
+    @app.post("/api/courses/<course_id>/graph/nodes/<path:external_id>/links")
+    def create_node_link(course_id, external_id):
+        graph = store.get_graph(course_id)
+        if graph is None:
+            return jsonify({"error": "课程还没有知识图谱"}), 404
+        if store.get_graph_node(graph["id"], external_id) is None:
+            return jsonify({"error": "知识点不存在"}), 404
+
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "请求体必须是 JSON 对象"}), 400
+        job_id = str(data.get("job_id") or "").strip()
+        if not job_id:
+            return jsonify({"error": "请选择视频"}), 400
+        job = store.get(job_id)
+        if job is None:
+            return jsonify({"error": "视频不存在"}), 404
+        if job.get("course_id") != course_id:
+            return jsonify({"error": "视频不属于该课程"}), 400
+        if job["status"] != "completed" or not job.get("result"):
+            return jsonify({"error": "视频转写尚未完成"}), 400
+        try:
+            segment_id = int(data.get("segment_id"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "请选择文字稿片段"}), 400
+
+        result = json.loads(job["result"] or "{}")
+        segments = result.get("segments") or []
+        if segment_id < 0 or segment_id >= len(segments):
+            return jsonify({"error": "文字稿片段不存在"}), 400
+        segment = segments[segment_id]
+        try:
+            start_time = float(segment.get("start") or 0)
+            end_time = float(segment.get("end") or 0)
+        except (TypeError, ValueError):
+            return jsonify({"error": "文字稿片段时间无效"}), 400
+
+        link = store.create_node_link(
+            graph["id"], external_id, job_id, segment_id,
+            start_time, end_time, segment.get("text") or "",
+        )
+        if link is None:
+            return jsonify({"error": "关联创建失败"}), 500
+        return jsonify(store.get_node_link(link["id"])), 201
+
+    @app.delete("/api/courses/<course_id>/graph/nodes/<path:external_id>/links/<link_id>")
+    def delete_node_link(course_id, external_id, link_id):
+        graph = store.get_graph(course_id)
+        if graph is None:
+            return jsonify({"error": "课程还没有知识图谱"}), 404
+        if not store.delete_node_link(graph["id"], external_id, link_id):
+            return jsonify({"error": "关联不存在"}), 404
+        return jsonify({"ok": True})
+
     # ---- 任务 ----
 
     @app.post("/api/transcriptions")

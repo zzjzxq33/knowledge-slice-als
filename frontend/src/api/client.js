@@ -36,6 +36,21 @@ export async function importCourseGraph(courseId, payload) {
   return (await api.post(`/courses/${courseId}/graph/import`, payload)).data
 }
 
+export async function getNodeLinks(courseId, externalId) {
+  const id = encodeURIComponent(externalId)
+  return (await api.get(`/courses/${courseId}/graph/nodes/${id}/links`)).data
+}
+
+export async function linkNodeSegment(courseId, externalId, payload) {
+  const id = encodeURIComponent(externalId)
+  return (await api.post(`/courses/${courseId}/graph/nodes/${id}/links`, payload)).data
+}
+
+export async function unlinkNodeSegment(courseId, externalId, linkId) {
+  const id = encodeURIComponent(externalId)
+  return (await api.delete(`/courses/${courseId}/graph/nodes/${id}/links/${linkId}`)).data
+}
+
 // ---- 转写任务 ----
 
 export async function listJobs(courseId) {

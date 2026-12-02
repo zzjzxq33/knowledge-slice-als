@@ -11,7 +11,7 @@
 - 视频可在课程之间移动（课程视频列表或视频详情页均可操作）
 - 删除课程会级联删除课程内视频与文字稿；有正在处理的任务时禁止删除
 - **知识图谱**：导入 JSON 后在课程页可视化（横向/径向树、节点详情），支持从参考站点用脚本抓取
-- 知识点 → 视频时间轴跳转（下一步）
+- **知识点 → 视频时间轴**：在节点详情关联课程文字稿片段，点击直接跳转到视频对应时间播放
 - 课程内视频上传（MP4 / MOV / MKV / AVI / WEBM 等），上传上限可配置
 - ffmpeg 自动提取音轨，统一转为 16kHz 单声道 PCM，并带进度回报
 - 两种转写服务商可切换：
@@ -114,6 +114,9 @@ ENABLE_MOCK_PROVIDER=1        # 前端出现「模拟转写」选项，无需密
 | DELETE | `/api/courses/<id>` | 删除课程及其视频（有进行中任务时返回 409） |
 | GET | `/api/courses/<id>/graph` | 获取课程知识图谱（节点 + 关联边） |
 | POST | `/api/courses/<id>/graph/import` | 导入/替换课程知识图谱（JSON） |
+| GET | `/api/courses/<id>/graph/nodes/<external_id>/links` | 获取知识点关联的视频片段 |
+| POST | `/api/courses/<id>/graph/nodes/<external_id>/links` | 关联视频片段（JSON：`job_id`、`segment_id`） |
+| DELETE | `/api/courses/<id>/graph/nodes/<external_id>/links/<link_id>` | 取消关联 |
 | POST | `/api/transcriptions` | 上传视频创建转写任务（multipart：`file`、`provider`、`course_id`、`options` JSON） |
 | GET | `/api/transcriptions` | 任务列表，可用 `?course_id=` 按课程过滤 |
 | GET | `/api/transcriptions/<id>` | 任务状态与进度 |
@@ -165,6 +168,14 @@ ENABLE_MOCK_PROVIDER=1        # 前端出现「模拟转写」选项，无需密
 也提供基于 Chrome DevTools Protocol 的自动化脚本：
 `tools/scrape-knowledge-graph-cdp.mjs`，详见 [`tools/README.md`](tools/README.md)。
 
+### 知识点跳转视频
+
+在课程图谱页点击任意知识点 → 右侧「关联」→ 选择视频和文字稿片段 → 关联；
+之后点击节点详情中的片段即可跳转到视频对应时间播放（URL 形如 `/jobs/<id>?t=12.50`）。
+
+关联关系保存在 `node_segments` 表：以图谱 + 节点 `external_id` 为稳定键，
+重新导入同一份图谱不会丢失；删除视频或课程会自动清理相关关联。
+
 ## 测试
 
 ```bash
@@ -172,7 +183,7 @@ cd backend
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-覆盖：课程 CRUD/统计/级联删除、旧库自动迁移、知识图谱导入/替换/校验、任务全流程（模拟转写）、上传校验、无音轨视频拒绝、SRT/VTT/TXT 导出、视频 Range 请求、静音检测、分片规划、切句。
+覆盖：课程 CRUD/统计/级联删除、旧库自动迁移、知识图谱导入/替换/校验、知识点关联视频片段、任务全流程（模拟转写）、上传校验、无音轨视频拒绝、SRT/VTT/TXT 导出、视频 Range 请求、静音检测、分片规划、切句。
 
 ## 目录结构
 
@@ -196,6 +207,7 @@ frontend/
   src/components/CourseFormDialog.vue  新建/编辑课程弹窗
   src/components/MoveVideoDialog.vue   移动视频到其他课程
   src/components/ImportGraphDialog.vue 导入知识图谱 JSON
+  src/components/LinkSegmentDialog.vue 关联知识点与视频片段
 tools/
   scrape_knowledge_graph.js            DevTools Console 抓取脚本
   scrape-knowledge-graph-cdp.mjs       CDP 自动化抓取脚本

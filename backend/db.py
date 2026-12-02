@@ -176,6 +176,31 @@ class JobStore:
                     conn.execute(
                         "CREATE INDEX IF NOT EXISTS idx_graph_edges_target ON graph_edges(target_id)"
                     )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS node_segments (
+                            id               TEXT PRIMARY KEY,
+                            graph_id         TEXT NOT NULL,
+                            node_external_id TEXT NOT NULL,
+                            job_id           TEXT NOT NULL,
+                            segment_id       INTEGER NOT NULL,
+                            start_time       REAL NOT NULL,
+                            end_time         REAL NOT NULL,
+                            text             TEXT NOT NULL DEFAULT '',
+                            source           TEXT NOT NULL DEFAULT 'manual',
+                            confidence       REAL,
+                            created_at       TEXT NOT NULL,
+                            UNIQUE(graph_id, node_external_id, job_id, segment_id)
+                        )
+                        """
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_node_segments_node "
+                        "ON node_segments(graph_id, node_external_id)"
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_node_segments_job ON node_segments(job_id)"
+                    )
                     self._migrate_orphan_jobs(conn)
             finally:
                 conn.close()
@@ -238,7 +263,24 @@ class JobStore:
         self._write(f"UPDATE courses SET {keys} WHERE id = ?", (*fields.values(), course_id))
 
     def delete_course(self, course_id: str) -> None:
-        self._write("DELETE FROM courses WHERE id = ?", (course_id,))
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    graph_ids = [
+                        row["id"]
+                        for row in conn.execute(
+                            "SELECT id FROM course_graphs WHERE course_id = ?", (course_id,)
+                        ).fetchall()
+                    ]
+                    for graph_id in graph_ids:
+                        conn.execute("DELETE FROM node_segments WHERE graph_id = ?", (graph_id,))
+                        conn.execute("DELETE FROM graph_edges WHERE graph_id = ?", (graph_id,))
+                        conn.execute("DELETE FROM graph_nodes WHERE graph_id = ?", (graph_id,))
+                    conn.execute("DELETE FROM course_graphs WHERE course_id = ?", (course_id,))
+                    conn.execute("DELETE FROM courses WHERE id = ?", (course_id,))
+            finally:
+                conn.close()
 
     def course_job_ids(self, course_id: str) -> list[str]:
         rows = self._read(
@@ -354,7 +396,81 @@ class JobStore:
                                 json.dumps(edge["metadata"], ensure_ascii=False), now,
                             ),
                         )
+                    # 复用 stable external_id 保留节点关联的视频片段；清理已消失节点
+                    external_ids = [node["external_id"] for node in nodes]
+                    if external_ids:
+                        placeholders = ",".join("?" for _ in external_ids)
+                        conn.execute(
+                            f"DELETE FROM node_segments WHERE graph_id = ? "
+                            f"AND node_external_id NOT IN ({placeholders})",
+                            (graph_id, *external_ids),
+                        )
+                    else:
+                        conn.execute("DELETE FROM node_segments WHERE graph_id = ?", (graph_id,))
                 return graph_id
+            finally:
+                conn.close()
+
+    def get_graph_node(self, graph_id: str, external_id: str) -> dict | None:
+        rows = self._read(
+            "SELECT * FROM graph_nodes WHERE graph_id = ? AND external_id = ?",
+            (graph_id, external_id),
+        )
+        return rows[0] if rows else None
+
+    def list_node_links(self, graph_id: str, external_id: str) -> list[dict]:
+        return self._read(
+            "SELECT ns.*, j.original_name AS job_name, j.duration AS job_duration "
+            "FROM node_segments ns LEFT JOIN jobs j ON j.id = ns.job_id "
+            "WHERE ns.graph_id = ? AND ns.node_external_id = ? "
+            "ORDER BY ns.start_time, ns.created_at",
+            (graph_id, external_id),
+        )
+
+    def create_node_link(self, graph_id: str, external_id: str, job_id: str,
+                         segment_id: int, start_time: float, end_time: float,
+                         text: str, source: str = "manual") -> dict:
+        now = utcnow_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO node_segments (id, graph_id, node_external_id, "
+                        "job_id, segment_id, start_time, end_time, text, source, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (uuid.uuid4().hex, graph_id, external_id, job_id, segment_id,
+                         start_time, end_time, text, source, now),
+                    )
+                    row = conn.execute(
+                        "SELECT * FROM node_segments WHERE graph_id = ? AND "
+                        "node_external_id = ? AND job_id = ? AND segment_id = ?",
+                        (graph_id, external_id, job_id, segment_id),
+                    ).fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()
+
+    def get_node_link(self, link_id: str) -> dict | None:
+        rows = self._read(
+            "SELECT ns.*, j.original_name AS job_name, j.duration AS job_duration "
+            "FROM node_segments ns LEFT JOIN jobs j ON j.id = ns.job_id "
+            "WHERE ns.id = ?",
+            (link_id,),
+        )
+        return rows[0] if rows else None
+
+    def delete_node_link(self, graph_id: str, external_id: str, link_id: str) -> bool:
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    cursor = conn.execute(
+                        "DELETE FROM node_segments WHERE id = ? AND graph_id = ? "
+                        "AND node_external_id = ?",
+                        (link_id, graph_id, external_id),
+                    )
+                    return cursor.rowcount > 0
             finally:
                 conn.close()
 
@@ -403,4 +519,11 @@ class JobStore:
         )
 
     def delete(self, job_id: str) -> None:
-        self._write("DELETE FROM jobs WHERE id = ?", (job_id,))
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute("DELETE FROM node_segments WHERE job_id = ?", (job_id,))
+                    conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+            finally:
+                conn.close()

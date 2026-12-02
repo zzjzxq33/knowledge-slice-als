@@ -6,8 +6,10 @@ import * as echarts from 'echarts/core'
 import { TreeChart } from 'echarts/charts'
 import { TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { getCourse, getCourseGraph } from '../api/client'
+import { getCourse, getCourseGraph, getNodeLinks, unlinkNodeSegment } from '../api/client'
 import ImportGraphDialog from '../components/ImportGraphDialog.vue'
+import LinkSegmentDialog from '../components/LinkSegmentDialog.vue'
+import { formatTime } from '../utils/format'
 
 echarts.use([TreeChart, TooltipComponent, CanvasRenderer])
 
@@ -20,6 +22,10 @@ const graphData = ref(null)
 const loading = ref(true)
 const error = ref('')
 const selected = ref(null)
+const nodeLinks = ref([])
+const linksLoading = ref(false)
+const linkDialogOpen = ref(false)
+const unlinkingId = ref('')
 const layoutMode = ref('LR')
 const importOpen = ref(false)
 const snackbar = ref(false)
@@ -216,6 +222,53 @@ function onImported() {
   loadGraph()
 }
 
+async function loadNodeLinks(externalId) {
+  linksLoading.value = true
+  try {
+    const data = await getNodeLinks(props.id, externalId)
+    if (selected.value?.external_id === externalId) {
+      nodeLinks.value = data.links || []
+    }
+  } catch (e) {
+    showSnack('加载关联失败：' + (e?.response?.data?.error || e.message))
+  } finally {
+    linksLoading.value = false
+  }
+}
+
+function jumpTo(link) {
+  router.push({
+    name: 'job',
+    params: { id: link.job_id },
+    query: { t: Number(link.start_time).toFixed(2) },
+  })
+}
+
+function onLinked() {
+  showSnack('已关联视频片段')
+  if (selected.value?.external_id) loadNodeLinks(selected.value.external_id)
+}
+
+async function removeLink(link) {
+  if (!selected.value?.external_id) return
+  unlinkingId.value = link.id
+  try {
+    await unlinkNodeSegment(props.id, selected.value.external_id, link.id)
+    nodeLinks.value = nodeLinks.value.filter((item) => item.id !== link.id)
+    showSnack('已取消关联')
+  } catch (e) {
+    showSnack('取消关联失败：' + (e?.response?.data?.error || e.message))
+  } finally {
+    unlinkingId.value = ''
+  }
+}
+
+watch(selected, (node) => {
+  nodeLinks.value = []
+  linkDialogOpen.value = false
+  if (node?.external_id) loadNodeLinks(node.external_id)
+})
+
 watch([graphData, layoutMode, isDark], () => nextTick(renderChart))
 
 onMounted(async () => {
@@ -345,14 +398,64 @@ onUnmounted(() => {
                   节点 ID：{{ selected.external_id || selected.id }}
                 </div>
 
-                <v-alert
-                  type="info"
-                  variant="tonal"
-                  density="compact"
-                  class="mt-4"
-                >
-                  知识点 → 视频时间轴跳转将在下一步实现。
-                </v-alert>
+                <v-divider class="my-4" />
+
+                <div class="d-flex align-center">
+                  <div class="text-subtitle-2 font-weight-bold">关联视频片段</div>
+                  <v-spacer />
+                  <v-btn
+                    size="small"
+                    variant="tonal"
+                    color="secondary"
+                    prepend-icon="mdi-link-variant"
+                    :disabled="!selected.external_id"
+                    @click="linkDialogOpen = true"
+                  >
+                    关联
+                  </v-btn>
+                </div>
+
+                <div v-if="linksLoading" class="text-center py-3">
+                  <v-progress-circular indeterminate size="20" color="secondary" />
+                </div>
+                <div v-else-if="nodeLinks.length" class="mt-2">
+                  <v-card
+                    v-for="link in nodeLinks"
+                    :key="link.id"
+                    variant="outlined"
+                    class="mb-2 link-item"
+                    @click="jumpTo(link)"
+                  >
+                    <div class="pa-3">
+                      <div class="d-flex align-center">
+                        <v-icon
+                          icon="mdi-play-circle-outline"
+                          color="secondary"
+                          size="20"
+                          class="mr-2"
+                        />
+                        <div class="text-body-2 font-weight-medium text-truncate flex-grow-1">
+                          {{ link.job_name }}
+                        </div>
+                        <v-btn
+                          icon="mdi-close"
+                          size="x-small"
+                          variant="text"
+                          title="取消关联"
+                          :loading="unlinkingId === link.id"
+                          @click.stop="removeLink(link)"
+                        />
+                      </div>
+                      <div class="text-caption text-medium-emphasis mt-1">
+                        {{ formatTime(link.start_time) }} - {{ formatTime(link.end_time) }}
+                      </div>
+                      <div class="text-caption mt-1 link-text">{{ link.text }}</div>
+                    </div>
+                  </v-card>
+                </div>
+                <div v-else class="text-caption text-medium-emphasis mt-2">
+                  还没有关联视频片段。点击「关联」从课程文字稿中选择。
+                </div>
               </v-card-text>
             </template>
             <v-card-text v-else class="text-center text-medium-emphasis py-10">
@@ -399,6 +502,14 @@ onUnmounted(() => {
       @imported="onImported"
     />
 
+    <LinkSegmentDialog
+      v-model="linkDialogOpen"
+      :course-id="id"
+      :node="selected"
+      :existing-links="nodeLinks"
+      @linked="onLinked"
+    />
+
     <v-snackbar v-model="snackbar" :timeout="3000" location="bottom">
       {{ snackText }}
     </v-snackbar>
@@ -414,12 +525,23 @@ onUnmounted(() => {
 .node-panel {
   position: sticky;
   top: 16px;
+  max-height: calc(100vh - 110px);
+  overflow-y: auto;
 }
 .legend-dot {
   width: 10px;
   height: 10px;
   border-radius: 50%;
   flex: 0 0 auto;
+}
+.link-item {
+  cursor: pointer;
+}
+.link-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .meta-list {
   border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));

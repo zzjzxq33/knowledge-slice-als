@@ -1,12 +1,13 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { getJob, getResult, jobExportUrl, jobVideoUrl, retryJob } from '../api/client'
 import MoveVideoDialog from '../components/MoveVideoDialog.vue'
 import { PROVIDER_LABELS, formatTime, highlightHtml, statusMeta } from '../utils/format'
 
 const props = defineProps({ id: { type: String, required: true } })
 const router = useRouter()
+const route = useRoute()
 
 const job = ref(null)
 const result = ref(null)
@@ -20,7 +21,13 @@ const snackText = ref('')
 const videoEl = ref(null)
 const retrying = ref(false)
 const moveOpen = ref(false)
+const pendingSeek = ref(null)
 let pollTimer = null
+
+{
+  const target = Number(route.query.t)
+  if (Number.isFinite(target) && target >= 0) pendingSeek.value = target
+}
 
 const terminal = computed(() => job.value && ['completed', 'failed'].includes(job.value.status))
 const meta = computed(() => statusMeta(job.value?.status))
@@ -100,6 +107,28 @@ function seekTo(seg) {
 function onVideoError() {
   videoError.value = true
 }
+
+function onLoadedMetadata() {
+  if (pendingSeek.value == null || !videoEl.value) return
+  const target = pendingSeek.value
+  pendingSeek.value = null
+  videoEl.value.currentTime = Math.max(0, target)
+  videoEl.value.play().catch(() => {})
+}
+
+watch(
+  () => route.query.t,
+  (value) => {
+    const target = Number(value)
+    if (!Number.isFinite(target) || target < 0) return
+    if (videoEl.value && videoEl.value.readyState >= 1) {
+      videoEl.value.currentTime = target
+      videoEl.value.play().catch(() => {})
+    } else {
+      pendingSeek.value = target
+    }
+  }
+)
 
 function fullText() {
   return segments.value.map((s) => `[${formatTime(s.start)}] ${s.text}`).join('\n')
@@ -226,6 +255,7 @@ onUnmounted(stopPolling)
               preload="metadata"
               class="video-player"
               :src="jobVideoUrl(job.id)"
+              @loadedmetadata="onLoadedMetadata"
               @timeupdate="onTimeUpdate"
               @error="onVideoError"
             />
