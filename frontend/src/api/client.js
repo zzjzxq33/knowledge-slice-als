@@ -78,6 +78,10 @@ export async function retryJob(id) {
   return (await api.post(`/transcriptions/${id}/retry`)).data
 }
 
+export async function autoLinkJob(id) {
+  return (await api.post(`/transcriptions/${id}/auto-link`)).data
+}
+
 export function uploadVideo(file, provider, options, courseId, onProgress) {
   const form = new FormData()
   form.append('file', file)

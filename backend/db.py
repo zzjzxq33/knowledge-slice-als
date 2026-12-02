@@ -460,6 +460,35 @@ class JobStore:
         )
         return rows[0] if rows else None
 
+    def replace_auto_links(self, job_id: str, graph_id: str, links: list[dict]) -> int:
+        """替换该视频的自动关联；手动关联保留。返回实际新增条数。"""
+        now = utcnow_iso()
+        inserted = 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        "DELETE FROM node_segments WHERE job_id = ? AND graph_id = ? "
+                        "AND source = 'auto'",
+                        (job_id, graph_id),
+                    )
+                    for link in links:
+                        cursor = conn.execute(
+                            "INSERT OR IGNORE INTO node_segments (id, graph_id, node_external_id, "
+                            "job_id, segment_id, start_time, end_time, text, source, confidence, "
+                            "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'auto', ?, ?)",
+                            (
+                                uuid.uuid4().hex, graph_id, link["node_external_id"], job_id,
+                                link["segment_id"], link["start_time"], link["end_time"],
+                                link["text"], link.get("confidence"), now,
+                            ),
+                        )
+                        inserted += cursor.rowcount
+                return inserted
+            finally:
+                conn.close()
+
     def delete_node_link(self, graph_id: str, external_id: str, link_id: str) -> bool:
         with self._lock:
             conn = self._connect()

@@ -12,6 +12,7 @@
 - 删除课程会级联删除课程内视频与文字稿；有正在处理的任务时禁止删除
 - **知识图谱**：导入 JSON 后在课程页可视化（横向/径向树、节点详情），支持从参考站点用脚本抓取
 - **知识点 → 视频时间轴**：在节点详情关联课程文字稿片段，点击直接跳转到视频对应时间播放
+- **AI 自动对齐**：视频页一键调用 DeepSeek / OpenAI Compatible，把知识点自动匹配到文字稿片段
 - 课程内视频上传（MP4 / MOV / MKV / AVI / WEBM 等），上传上限可配置
 - ffmpeg 自动提取音轨，统一转为 16kHz 单声道 PCM，并带进度回报
 - 两种转写服务商可切换：
@@ -85,6 +86,39 @@ TENCENT_SECRET_KEY=你的SecretKey
 TENCENT_ENGINE=16k_zh        # 可选 16k_zh / 16k_zh_video / 16k_zh_large / 8k_zh
 ```
 
+### AI 自动对齐（OpenAI Compatible / DeepSeek）
+
+视频详情页的「AI 对齐知识点」按钮会把当前视频文字稿和课程知识点发送给 AI，
+自动建立知识点 → 视频片段关联。支持三种配置：
+
+```ini
+# 1) DeepSeek
+AI_PROVIDER=deepseek
+DEEPSEEK_API_KEY=sk-...
+AI_MODEL=deepseek-chat
+
+# 2) OpenAI
+AI_PROVIDER=openai
+OPENAI_API_KEY=sk-...
+AI_MODEL=gpt-4o-mini
+
+# 3) 任意 OpenAI Compatible 服务（Ollama / vLLM / LM Studio / 自建网关）
+AI_PROVIDER=openai-compatible
+AI_BASE_URL=http://127.0.0.1:11434/v1
+AI_MODEL=qwen2.5:7b
+# AI_API_KEY=            # 本地服务可留空
+```
+
+通用项：
+
+- `AI_JSON_MODE=1` — 使用 `response_format` 强制 JSON；不支持时自动降级重试
+- `AI_TIMEOUT=180` — 单次请求读超时（秒）
+- `AI_MAX_TOKENS=8192`
+- `AI_MAX_INPUT_CHARS=120000` — 文字稿过长时提示，避免静默截断
+
+注意：AI 分析会产生服务商费用；自动关联会替换该视频此前的 AI 关联，手动关联保留。
+未配置 AI 时按钮仍可见，点击会提示配置方法。
+
 ### 开发调试
 
 ```ini
@@ -117,6 +151,7 @@ ENABLE_MOCK_PROVIDER=1        # 前端出现「模拟转写」选项，无需密
 | GET | `/api/courses/<id>/graph/nodes/<external_id>/links` | 获取知识点关联的视频片段 |
 | POST | `/api/courses/<id>/graph/nodes/<external_id>/links` | 关联视频片段（JSON：`job_id`、`segment_id`） |
 | DELETE | `/api/courses/<id>/graph/nodes/<external_id>/links/<link_id>` | 取消关联 |
+| POST | `/api/transcriptions/<id>/auto-link` | 调用 AI 自动匹配知识点与文字稿片段 |
 | POST | `/api/transcriptions` | 上传视频创建转写任务（multipart：`file`、`provider`、`course_id`、`options` JSON） |
 | GET | `/api/transcriptions` | 任务列表，可用 `?course_id=` 按课程过滤 |
 | GET | `/api/transcriptions/<id>` | 任务状态与进度 |
@@ -173,6 +208,9 @@ ENABLE_MOCK_PROVIDER=1        # 前端出现「模拟转写」选项，无需密
 在课程图谱页点击任意知识点 → 右侧「关联」→ 选择视频和文字稿片段 → 关联；
 之后点击节点详情中的片段即可跳转到视频对应时间播放（URL 形如 `/jobs/<id>?t=12.50`）。
 
+也可以在视频详情页点击「AI 对齐知识点」，由已配置的 AI 自动完成批量关联。
+AI 关联会标记 `AI` 来源和置信度，可像手动关联一样删除或点击跳转。
+
 关联关系保存在 `node_segments` 表：以图谱 + 节点 `external_id` 为稳定键，
 重新导入同一份图谱不会丢失；删除视频或课程会自动清理相关关联。
 
@@ -183,13 +221,14 @@ cd backend
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-覆盖：课程 CRUD/统计/级联删除、旧库自动迁移、知识图谱导入/替换/校验、知识点关联视频片段、任务全流程（模拟转写）、上传校验、无音轨视频拒绝、SRT/VTT/TXT 导出、视频 Range 请求、静音检测、分片规划、切句。
+覆盖：课程 CRUD/统计/级联删除、旧库自动迁移、知识图谱导入/替换/校验、知识点关联视频片段、AI 自动对齐（AI 调用 mock）、任务全流程（模拟转写）、上传校验、无音轨视频拒绝、SRT/VTT/TXT 导出、视频 Range 请求、静音检测、分片规划、切句。
 
 ## 目录结构
 
 ```
 backend/
   app.py              Flask 入口与 API 路由
+  ai_matcher.py       OpenAI Compatible / DeepSeek 知识点匹配
   config.py           环境变量配置
   db.py               SQLite 课程 / 任务存储与旧数据迁移
   jobs.py             后台任务：抽音轨 -> 转写 -> 生成文字稿

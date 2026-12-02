@@ -437,6 +437,16 @@ onUnmounted(() => {
                         <div class="text-body-2 font-weight-medium text-truncate flex-grow-1">
                           {{ link.job_name }}
                         </div>
+                        <v-chip
+                          v-if="link.source === 'auto'"
+                          size="x-small"
+                          color="secondary"
+                          variant="tonal"
+                          class="ml-2"
+                        >
+                          AI<span v-if="link.confidence != null">
+                            {{ Math.round(link.confidence * 100) }}%</span>
+                        </v-chip>
                         <v-btn
                           icon="mdi-close"
                           size="x-small"

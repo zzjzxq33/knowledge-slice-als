@@ -5,9 +5,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from ai_matcher import AIMatcherError  # noqa: E402
 from app import create_app  # noqa: E402
 from config import Config  # noqa: E402
 
@@ -37,6 +39,10 @@ class ApiTest(unittest.TestCase):
         # 测试不依赖本地 .env 中的真实密钥
         config.xfyun_app_id = config.xfyun_api_key = config.xfyun_api_secret = ""
         config.tencent_secret_id = config.tencent_secret_key = ""
+        config.ai_provider = ""
+        config.ai_api_key = ""
+        config.ai_base_url = ""
+        config.ai_model = ""
         self.app = create_app(config)
         self.client = self.app.test_client()
         resp = self.client.post(
@@ -213,6 +219,11 @@ class ApiTest(unittest.TestCase):
         self.assertTrue(by_id["mock"]["configured"])
         self.assertFalse(by_id["xfyun"]["configured"])
         self.assertFalse(by_id["tencent"]["configured"])
+        self.assertFalse(data["ai"]["configured"])
+        self.assertEqual(data["ai"]["provider"], "openai-compatible")
+        self.assertEqual(
+            self.client.post("/api/transcriptions/nope/auto-link").status_code, 503
+        )
 
     def test_course_crud_and_cascade(self):
         # 创建
@@ -491,6 +502,77 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(len(self.client.get(url).get_json()["links"]), 1)
         self.assertEqual(self.client.delete(f"/api/transcriptions/{job['id']}").status_code, 200)
         self.assertEqual(store.list_node_links(graph["id"], "p1"), [])
+
+    def test_auto_link_with_ai(self):
+        self.client.post(
+            f"/api/courses/{self.course_id}/graph/import", json=self._graph_payload()
+        )
+        video = self.root / "auto.mp4"
+        make_test_video(video, seconds=2)
+        job = self._upload(video)
+        self._wait_complete(job["id"])
+
+        config = self.app.config["APP_CONFIG"]
+        config.ai_provider = "openai-compatible"
+        config.ai_api_key = "test-key"
+        config.ai_base_url = "http://127.0.0.1:1/v1"
+        config.ai_model = "test-model"
+
+        p1_url = f"/api/courses/{self.course_id}/graph/nodes/p1/links"
+        ch1_url = f"/api/courses/{self.course_id}/graph/nodes/ch1/links"
+        # 先建立一条手动关联，AI 运行时应保留
+        resp = self.client.post(p1_url, json={"job_id": job["id"], "segment_id": 0})
+        self.assertEqual(resp.status_code, 201)
+
+        ai_result = {
+            "matches": [
+                {"node_id": "p1", "segment_ids": [0], "confidence": 0.9},
+                {"node_id": "ch1", "segment_ids": [0], "confidence": 0.7},
+            ],
+            "model": "test-model",
+            "usage": {"total_tokens": 100},
+        }
+        with patch("app.match_knowledge_points", return_value=ai_result):
+            resp = self.client.post(f"/api/transcriptions/{job['id']}/auto-link")
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        body = resp.get_json()
+        self.assertEqual(body["matched_nodes"], 2)
+        self.assertEqual(body["links"], 1)  # p1 已手动关联，ch1 为新增
+        p1_links = self.client.get(p1_url).get_json()["links"]
+        self.assertEqual(len(p1_links), 1)
+        self.assertEqual(p1_links[0]["source"], "manual")
+        ch1_links = self.client.get(ch1_url).get_json()["links"]
+        self.assertEqual(len(ch1_links), 1)
+        self.assertEqual(ch1_links[0]["source"], "auto")
+        self.assertEqual(ch1_links[0]["confidence"], 0.7)
+
+        # 重新运行只匹配 p1：ch1 的自动关联被清理，p1 手动关联保留
+        ai_result2 = {
+            "matches": [{"node_id": "p1", "segment_ids": [0], "confidence": 0.8}],
+            "model": "test-model",
+            "usage": {},
+        }
+        with patch("app.match_knowledge_points", return_value=ai_result2):
+            resp = self.client.post(f"/api/transcriptions/{job['id']}/auto-link")
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        self.assertEqual(len(self.client.get(p1_url).get_json()["links"]), 1)
+        self.assertEqual(len(self.client.get(ch1_url).get_json()["links"]), 0)
+
+        # AI 返回无效节点/片段时不破坏现有数据
+        invalid = {"matches": [{"node_id": "nope", "segment_ids": [999]}], "model": "test"}
+        with patch("app.match_knowledge_points", return_value=invalid):
+            resp = self.client.post(f"/api/transcriptions/{job['id']}/auto-link")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.get_json()["links"], 0)
+        self.assertEqual(len(self.client.get(p1_url).get_json()["links"]), 1)
+
+        # AI 调用失败返回 502
+        with patch(
+            "app.match_knowledge_points", side_effect=AIMatcherError("AI down")
+        ):
+            resp = self.client.post(f"/api/transcriptions/{job['id']}/auto-link")
+        self.assertEqual(resp.status_code, 502)
+        self.assertIn("AI down", resp.get_json()["error"])
 
     def test_delete_course_blocked_when_active(self):
         store = self.app.extensions["store"]

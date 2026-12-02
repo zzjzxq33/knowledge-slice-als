@@ -15,6 +15,7 @@ from flask_cors import CORS
 from werkzeug.utils import safe_join
 
 import media
+from ai_matcher import AIMatcherError, match_knowledge_points
 from config import Config
 from db import JobStore
 from jobs import JobManager
@@ -350,6 +351,11 @@ def create_app(config: Config = None) -> Flask:
         return jsonify({
             "max_upload_mb": config.max_upload_mb,
             "providers": provider_info(config),
+            "ai": {
+                "configured": config.ai_configured,
+                "provider": config.ai_provider or "openai-compatible",
+                "model": config.ai_model,
+            },
         })
 
     @app.get("/api/health")
@@ -509,6 +515,108 @@ def create_app(config: Config = None) -> Flask:
         if not store.delete_node_link(graph["id"], external_id, link_id):
             return jsonify({"error": "关联不存在"}), 404
         return jsonify({"ok": True})
+
+    @app.post("/api/transcriptions/<job_id>/auto-link")
+    def auto_link_transcription(job_id):
+        """调用已配置的 OpenAI Compatible / DeepSeek 服务自动对齐知识点。"""
+        if not config.ai_configured:
+            return jsonify({
+                "error": "AI 服务未配置。请在 backend/.env 设置 AI_PROVIDER / AI_API_KEY / AI_MODEL"
+            }), 503
+        job = store.get(job_id)
+        if job is None:
+            return jsonify({"error": "视频不存在"}), 404
+        if job["status"] != "completed" or not job.get("result"):
+            return jsonify({"error": "视频转写尚未完成"}), 400
+        course_id = job.get("course_id")
+        course = store.get_course(course_id) if course_id else None
+        if course is None:
+            return jsonify({"error": "视频没有关联课程"}), 400
+        graph = store.get_graph(course_id)
+        if graph is None:
+            return jsonify({"error": "课程还没有知识图谱"}), 400
+        graph_data = store.get_graph_data(course_id)
+        if not graph_data:
+            return jsonify({"error": "课程知识图谱为空"}), 400
+
+        result = json.loads(job["result"] or "{}")
+        segments = result.get("segments") or []
+        if not segments:
+            return jsonify({"error": "视频没有文字稿片段"}), 400
+
+        try:
+            ai_result = match_knowledge_points(
+                config, course["name"], job["original_name"],
+                graph_data["nodes"], segments,
+            )
+        except AIMatcherError as exc:
+            return jsonify({"error": str(exc)}), 502
+
+        nodes_by_external = {node["external_id"]: node for node in graph_data["nodes"]}
+        segments_by_id = {segment["id"]: segment for segment in segments}
+        valid_links = []
+        seen = set()
+        matched_nodes = set()
+        for match in ai_result.get("matches") or []:
+            if not isinstance(match, dict):
+                continue
+            node_id = str(match.get("node_id") or "").strip()
+            if node_id not in nodes_by_external:
+                continue
+            segment_ids = match.get("segment_ids")
+            if not isinstance(segment_ids, list):
+                continue
+            try:
+                confidence = float(match.get("confidence"))
+            except (TypeError, ValueError):
+                confidence = None
+            if confidence is not None:
+                confidence = max(0.0, min(1.0, confidence))
+            node_count = 0
+            for raw_segment_id in segment_ids:
+                try:
+                    segment_id = int(raw_segment_id)
+                except (TypeError, ValueError):
+                    continue
+                segment = segments_by_id.get(segment_id)
+                if segment is None:
+                    continue
+                key = (node_id, segment_id)
+                if key in seen:
+                    continue
+                seen.add(key)
+                valid_links.append({
+                    "node_external_id": node_id,
+                    "segment_id": segment_id,
+                    "start_time": float(segment.get("start") or 0),
+                    "end_time": float(segment.get("end") or 0),
+                    "text": segment.get("text") or "",
+                    "confidence": confidence,
+                })
+                matched_nodes.add(node_id)
+                node_count += 1
+                if node_count >= 5:
+                    break
+
+        if not valid_links:
+            return jsonify({
+                "ok": True,
+                "matched_nodes": 0,
+                "links": 0,
+                "candidates": 0,
+                "model": ai_result.get("model"),
+                "message": "AI 没有找到可用的匹配，原有自动关联已保留",
+            })
+
+        inserted = store.replace_auto_links(job_id, graph["id"], valid_links)
+        return jsonify({
+            "ok": True,
+            "matched_nodes": len(matched_nodes),
+            "links": inserted,
+            "candidates": len(valid_links),
+            "model": ai_result.get("model"),
+            "usage": ai_result.get("usage") or {},
+        })
 
     # ---- 任务 ----
 

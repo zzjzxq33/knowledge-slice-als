@@ -1,7 +1,16 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getJob, getResult, jobExportUrl, jobVideoUrl, retryJob } from '../api/client'
+import {
+  autoLinkJob,
+  getConfig,
+  getCourse,
+  getJob,
+  getResult,
+  jobExportUrl,
+  jobVideoUrl,
+  retryJob,
+} from '../api/client'
 import MoveVideoDialog from '../components/MoveVideoDialog.vue'
 import { PROVIDER_LABELS, formatTime, highlightHtml, statusMeta } from '../utils/format'
 
@@ -22,6 +31,11 @@ const videoEl = ref(null)
 const retrying = ref(false)
 const moveOpen = ref(false)
 const pendingSeek = ref(null)
+const aiConfig = ref(null)
+const courseInfo = ref(null)
+const autoLinkOpen = ref(false)
+const autoLinking = ref(false)
+const autoLinkError = ref('')
 let pollTimer = null
 
 {
@@ -167,6 +181,59 @@ function onMoved(updated) {
   showSnack(`已移动到「${updated.course_name}」`)
 }
 
+async function loadAiContext() {
+  try {
+    aiConfig.value = await getConfig()
+  } catch {
+    aiConfig.value = null
+  }
+  if (job.value?.course_id) {
+    try {
+      courseInfo.value = await getCourse(job.value.course_id)
+    } catch {
+      courseInfo.value = null
+    }
+  }
+}
+
+function openAutoLink() {
+  if (job.value?.status !== 'completed') {
+    showSnack('视频转写完成后才能进行 AI 对齐')
+    return
+  }
+  if (!courseInfo.value?.graph) {
+    showSnack('该课程还没有知识图谱')
+    return
+  }
+  if (!aiConfig.value?.ai?.configured) {
+    showSnack('AI 未配置：请在 backend/.env 设置 AI_PROVIDER / AI_API_KEY / AI_MODEL')
+    return
+  }
+  autoLinkError.value = ''
+  autoLinkOpen.value = true
+}
+
+async function confirmAutoLink() {
+  if (!job.value) return
+  autoLinking.value = true
+  autoLinkError.value = ''
+  try {
+    const result = await autoLinkJob(job.value.id)
+    autoLinkOpen.value = false
+    if (result.links > 0) {
+      showSnack(`AI 已匹配 ${result.matched_nodes} 个知识点，建立 ${result.links} 条关联`)
+    } else if (result.matched_nodes > 0) {
+      showSnack(`AI 匹配了 ${result.matched_nodes} 个知识点，关联已存在或无需新增`)
+    } else {
+      showSnack(result.message || 'AI 没有找到匹配片段')
+    }
+  } catch (e) {
+    autoLinkError.value = e?.response?.data?.error || e.message || 'AI 匹配失败'
+  } finally {
+    autoLinking.value = false
+  }
+}
+
 function showSnack(text) {
   snackText.value = text
   snackbar.value = true
@@ -181,6 +248,7 @@ onMounted(async () => {
   await loadJob()
   if (terminal.value) await loadResult()
   if (!terminal.value) startPolling()
+  await loadAiContext()
 })
 onUnmounted(stopPolling)
 </script>
@@ -217,6 +285,17 @@ onUnmounted(stopPolling)
           title="移动到其他课程"
           @click="moveOpen = true"
         />
+        <v-btn
+          v-if="courseInfo?.graph && job.status === 'completed'"
+          color="secondary"
+          variant="tonal"
+          size="small"
+          prepend-icon="mdi-creation"
+          title="调用 AI 自动匹配知识点和视频片段"
+          @click="openAutoLink"
+        >
+          AI 对齐知识点
+        </v-btn>
         <v-chip size="small" :color="meta.color" variant="tonal">
           <v-icon start :icon="meta.icon" size="16" />
           {{ meta.label }}
@@ -396,6 +475,58 @@ onUnmounted(stopPolling)
       :current-course-id="job?.course_id || ''"
       @moved="onMoved"
     />
+
+    <v-dialog v-model="autoLinkOpen" max-width="560" :persistent="autoLinking">
+      <v-card>
+        <v-card-title class="pt-5 px-6">AI 自动对齐知识点</v-card-title>
+        <v-card-text class="px-6">
+          <p class="text-body-2 mb-3">
+            将使用
+            <strong>{{ aiConfig?.ai?.provider }}</strong>
+            /
+            <strong>{{ aiConfig?.ai?.model }}</strong>
+            分析本视频文字稿（{{ segments.length }} 段）与课程知识图谱
+            （{{ courseInfo?.graph?.node_count || 0 }} 个节点）。
+          </p>
+          <v-alert type="info" variant="tonal" density="compact" class="mb-3">
+            AI 会自动建立知识点 → 视频片段的关联，并替换本视频之前的 AI 关联；
+            手动关联会保留。请求会发送到配置的 AI 服务，耗时与费用取决于服务商。
+          </v-alert>
+          <v-progress-linear
+            v-if="autoLinking"
+            indeterminate
+            color="secondary"
+            class="mb-2"
+          />
+          <div v-if="autoLinking" class="text-caption text-medium-emphasis">
+            AI 正在阅读文字稿并匹配知识点，可能需要几十秒…
+          </div>
+          <v-alert
+            v-if="autoLinkError"
+            type="error"
+            variant="tonal"
+            density="compact"
+            class="mt-3"
+          >
+            {{ autoLinkError }}
+          </v-alert>
+        </v-card-text>
+        <v-card-actions class="px-6 pb-4">
+          <v-spacer />
+          <v-btn variant="text" :disabled="autoLinking" @click="autoLinkOpen = false">
+            取消
+          </v-btn>
+          <v-btn
+            color="secondary"
+            :loading="autoLinking"
+            :disabled="autoLinking"
+            @click="confirmAutoLink"
+          >
+            开始匹配
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
 
     <v-snackbar v-model="snackbar" :timeout="3000" location="bottom">
       {{ snackText }}
