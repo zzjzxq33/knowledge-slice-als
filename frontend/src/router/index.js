@@ -6,6 +6,12 @@ const router = createRouter({
   routes: [
     { path: '/', name: 'home', component: HomeView },
     {
+      path: '/courses/:id',
+      name: 'course',
+      component: () => import('../views/CourseView.vue'),
+      props: true,
+    },
+    {
       path: '/jobs/:id',
       name: 'job',
       component: () => import('../views/JobView.vue'),

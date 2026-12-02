@@ -2,7 +2,12 @@
 import { ref } from 'vue'
 import { PROVIDER_LABELS, formatDate, formatTime, statusMeta } from '../utils/format'
 
-defineProps({ jobs: { type: Array, default: () => [] } })
+defineProps({
+  jobs: { type: Array, default: () => [] },
+  title: { type: String, default: '转写任务' },
+  emptyTitle: { type: String, default: '还没有转写任务' },
+  emptyHint: { type: String, default: '上传一个视频，自动分离音轨并生成带时间轴的文字稿' },
+})
 const emit = defineEmits(['open', 'delete', 'refresh'])
 
 const confirmTarget = ref(null)
@@ -20,7 +25,7 @@ function confirmDelete() {
 <template>
   <v-card>
     <v-card-title class="d-flex align-center py-3">
-      <span class="text-subtitle-1 font-weight-bold">转写任务</span>
+      <span class="text-subtitle-1 font-weight-bold">{{ title }}</span>
       <v-spacer />
       <v-btn v-if="jobs.length" variant="text" size="small" prepend-icon="mdi-refresh" @click="emit('refresh')">
         刷新
@@ -30,8 +35,8 @@ function confirmDelete() {
 
     <div v-if="!jobs.length" class="text-center py-12 px-4 text-medium-emphasis">
       <v-icon icon="mdi-inbox-outline" size="44" class="mb-2" />
-      <div class="text-body-1">还没有转写任务</div>
-      <div class="text-caption mt-1">上传一个视频，自动分离音轨并生成带时间轴的文字稿</div>
+      <div class="text-body-1">{{ emptyTitle }}</div>
+      <div class="text-caption mt-1">{{ emptyHint }}</div>
     </div>
 
     <v-list v-else bg-color="transparent" lines="two">

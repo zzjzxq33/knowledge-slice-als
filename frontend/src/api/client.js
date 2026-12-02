@@ -6,8 +6,33 @@ export async function getConfig() {
   return (await api.get('/config')).data
 }
 
-export async function listJobs() {
-  return (await api.get('/transcriptions')).data
+// ---- 课程 ----
+
+export async function listCourses() {
+  return (await api.get('/courses')).data
+}
+
+export async function getCourse(id) {
+  return (await api.get(`/courses/${id}`)).data
+}
+
+export async function createCourse(payload) {
+  return (await api.post('/courses', payload)).data
+}
+
+export async function updateCourse(id, payload) {
+  return (await api.patch(`/courses/${id}`, payload)).data
+}
+
+export async function deleteCourse(id) {
+  return (await api.delete(`/courses/${id}`)).data
+}
+
+// ---- 转写任务 ----
+
+export async function listJobs(courseId) {
+  const config = courseId ? { params: { course_id: courseId } } : undefined
+  return (await api.get('/transcriptions', config)).data
 }
 
 export async function getJob(id) {
@@ -26,10 +51,11 @@ export async function retryJob(id) {
   return (await api.post(`/transcriptions/${id}/retry`)).data
 }
 
-export function uploadVideo(file, provider, options, onProgress) {
+export function uploadVideo(file, provider, options, courseId, onProgress) {
   const form = new FormData()
   form.append('file', file)
   form.append('provider', provider)
+  form.append('course_id', courseId)
   form.append('options', JSON.stringify(options))
   return api
     .post('/transcriptions', form, {

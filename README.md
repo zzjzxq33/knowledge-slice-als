@@ -1,13 +1,15 @@
 # 知识切片 · 视频转文字（knowledge-slice-als）
 
-上传视频 → 服务端用 ffmpeg 分离音轨 → 调用讯飞 / 腾讯云语音识别 → 生成带时间轴的文字稿。
+创建课程 → 课程内上传视频 → 服务端用 ffmpeg 分离音轨 → 调用讯飞 / 腾讯云语音识别 → 生成带时间轴的文字稿。
 
 - **后端**：Python + Flask（任务队列、SQLite 持久化、ffmpeg 封装）
 - **前端**：Vue 3 + Vuetify 3（上传、进度轮询、视频播放联动时间轴、搜索、SRT/VTT/TXT 导出）
 
 ## 功能
 
-- 视频上传（MP4 / MOV / MKV / AVI / WEBM 等），上传上限可配置
+- **课程化管理**：首页展示课程列表，每个课程可包含多个视频；支持新建、改名、删除课程
+- 删除课程会级联删除课程内视频与文字稿；有正在处理的任务时禁止删除
+- 课程内视频上传（MP4 / MOV / MKV / AVI / WEBM 等），上传上限可配置
 - ffmpeg 自动提取音轨，统一转为 16kHz 单声道 PCM，并带进度回报
 - 两种转写服务商可切换：
   - **讯飞开放平台 · 语音听写（流式版 WebSocket）**：长音频自动按静音点切成 ≤55s 小段逐段转写
@@ -102,8 +104,13 @@ ENABLE_MOCK_PROVIDER=1        # 前端出现「模拟转写」选项，无需密
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/api/transcriptions` | 上传视频创建转写任务（multipart：`file`、`provider`、`options` JSON） |
-| GET | `/api/transcriptions` | 任务列表 |
+| GET | `/api/courses` | 课程列表（含视频数、总时长、任务状态统计） |
+| POST | `/api/courses` | 新建课程（JSON：`name`、`description`） |
+| GET | `/api/courses/<id>` | 课程详情与统计 |
+| PATCH | `/api/courses/<id>` | 修改课程名称/描述 |
+| DELETE | `/api/courses/<id>` | 删除课程及其视频（有进行中任务时返回 409） |
+| POST | `/api/transcriptions` | 上传视频创建转写任务（multipart：`file`、`provider`、`course_id`、`options` JSON） |
+| GET | `/api/transcriptions` | 任务列表，可用 `?course_id=` 按课程过滤 |
 | GET | `/api/transcriptions/<id>` | 任务状态与进度 |
 | GET | `/api/transcriptions/<id>/result` | 带时间轴的文字稿 |
 | GET | `/api/transcriptions/<id>/export?format=srt\|vtt\|txt` | 导出字幕 |
@@ -121,7 +128,7 @@ cd backend
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-覆盖：任务全流程（模拟转写）、上传校验、无音轨视频拒绝、SRT/VTT/TXT 导出、视频 Range 请求、静音检测、分片规划、切句。
+覆盖：课程 CRUD/统计/级联删除、旧库自动迁移、任务全流程（模拟转写）、上传校验、无音轨视频拒绝、SRT/VTT/TXT 导出、视频 Range 请求、静音检测、分片规划、切句。
 
 ## 目录结构
 
@@ -129,7 +136,7 @@ cd backend
 backend/
   app.py              Flask 入口与 API 路由
   config.py           环境变量配置
-  db.py               SQLite 任务存储
+  db.py               SQLite 课程 / 任务存储与旧数据迁移
   jobs.py             后台任务：抽音轨 -> 转写 -> 生成文字稿
   media.py            ffmpeg 封装：探测 / 抽音轨 / 静音检测 / 切分
   utils.py            切句、时间格式、字幕导出
@@ -137,14 +144,19 @@ backend/
   tests/              unittest 测试
   storage/            上传视频、音轨、数据库（自动生成）
 frontend/
-  src/views/HomeView.vue   上传 + 任务列表
-  src/views/JobView.vue    播放器 + 时间轴文字稿联动
+  src/views/HomeView.vue        课程列表
+  src/views/CourseView.vue      课程详情：上传面板 + 课程视频列表
+  src/views/JobView.vue         播放器 + 时间轴文字稿联动
+  src/components/CourseList.vue        课程卡片
+  src/components/CourseFormDialog.vue  新建/编辑课程弹窗
 ```
 
 ## 常见问题
 
 - **浏览器放不了 MKV / HEVC 视频**：文字稿与时间轴不受影响，页面会提示可本地播放对照。
 - **上传超时 / 文件过大**：调大 `MAX_UPLOAD_MB`；如经 nginx 反代需同步调大 `client_max_body_size`。
+- **旧数据**：升级后原有视频会自动归入「未分类课程」，可直接重命名该课程。
 - **服务重启后任务中断**：重启时后端会自动把未完成任务重新排队。
+- **删除课程**：课程内视频与文字稿会被一并删除；若有视频正在处理，需等待完成后再删除。
 - **任务失败**：在任务详情页点击「重新转写」，会复用已上传的视频重新执行，无需再次上传。
 - **讯飞转写速度**：IAT 按帧间隔发送音频，`XFYUN_FRAME_SLEEP` 越小越快，过快可能被服务端限流，请按账号配额调整。

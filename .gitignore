@@ -16,3 +16,4 @@ dist/
 # 杂项
 .DS_Store
 *.log
+*local-command-caveat*.txt

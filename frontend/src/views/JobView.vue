@@ -1,9 +1,11 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { getJob, getResult, jobExportUrl, jobVideoUrl, retryJob } from '../api/client'
 import { PROVIDER_LABELS, formatTime, highlightHtml, statusMeta } from '../utils/format'
 
 const props = defineProps({ id: { type: String, required: true } })
+const router = useRouter()
 
 const job = ref(null)
 const result = ref(null)
@@ -21,6 +23,15 @@ let pollTimer = null
 const terminal = computed(() => job.value && ['completed', 'failed'].includes(job.value.status))
 const meta = computed(() => statusMeta(job.value?.status))
 const segments = computed(() => result.value?.segments || [])
+const backLabel = computed(() => (job.value?.course_name ? '返回课程' : '返回课程列表'))
+
+function goBack() {
+  if (job.value?.course_id) {
+    router.push({ name: 'course', params: { id: job.value.course_id } })
+  } else {
+    router.push({ name: 'home' })
+  }
+}
 
 const filtered = computed(() => {
   const q = search.value.trim().toLowerCase()
@@ -140,8 +151,8 @@ onUnmounted(stopPolling)
 
 <template>
   <v-container class="py-6" style="max-width: 1400px">
-    <v-btn prepend-icon="mdi-arrow-left" variant="text" class="mb-4" @click="$router.push('/')">
-      返回列表
+    <v-btn prepend-icon="mdi-arrow-left" variant="text" class="mb-4" @click="goBack">
+      {{ backLabel }}
     </v-btn>
 
     <v-alert v-if="pageError" type="error" variant="tonal" class="mb-4">
@@ -152,6 +163,16 @@ onUnmounted(stopPolling)
       <!-- 头部信息 -->
       <div class="d-flex flex-wrap align-center ga-3 mb-4">
         <h1 class="text-h5 font-weight-bold">{{ job.original_name }}</h1>
+        <v-chip
+          v-if="job.course_name"
+          size="small"
+          variant="tonal"
+          prepend-icon="mdi-book-education-outline"
+          style="cursor: pointer"
+          @click="goBack"
+        >
+          {{ job.course_name }}
+        </v-chip>
         <v-chip size="small" :color="meta.color" variant="tonal">
           <v-icon start :icon="meta.icon" size="16" />
           {{ meta.label }}

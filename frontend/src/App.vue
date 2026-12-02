@@ -14,7 +14,7 @@ function toggleTheme() {
       <v-app-bar-title class="cursor-pointer" style="cursor: pointer" @click="$router.push('/')">
         <v-icon icon="mdi-movie-open-cog-outline" color="primary" class="mr-2" />
         <span class="font-weight-bold">知识切片</span>
-        <span class="text-medium-emphasis ml-1">· 视频转文字</span>
+        <span class="text-medium-emphasis ml-1">· 课程视频转文字</span>
       </v-app-bar-title>
       <v-spacer />
       <v-btn

@@ -33,6 +33,8 @@ def _public(job: dict) -> dict:
     has_result = bool(job.get("result"))
     return {
         "id": job["id"],
+        "course_id": job.get("course_id"),
+        "course_name": job.get("course_name"),
         "original_name": job["original_name"],
         "provider": job["provider"],
         "status": job["status"],
@@ -44,6 +46,46 @@ def _public(job: dict) -> dict:
         "created_at": job["created_at"],
         "updated_at": job["updated_at"],
     }
+
+
+def _course_public(course: dict) -> dict:
+    return {
+        "id": course["id"],
+        "name": course["name"],
+        "description": course.get("description") or "",
+        "video_count": int(course.get("video_count") or 0),
+        "completed_count": int(course.get("completed_count") or 0),
+        "active_count": int(course.get("active_count") or 0),
+        "failed_count": int(course.get("failed_count") or 0),
+        "total_duration": round(course.get("total_duration") or 0, 1),
+        "last_activity": course.get("last_activity") or course["updated_at"],
+        "created_at": course["created_at"],
+        "updated_at": course["updated_at"],
+    }
+
+
+def _parse_course_payload(data: dict, partial: bool = False):
+    """校验课程名称/描述，返回 (fields, error)。"""
+    fields = {}
+    if not partial or "name" in data:
+        name = data.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return None, "课程名称不能为空"
+        name = name.strip()
+        if len(name) > 100:
+            return None, "课程名称不能超过 100 个字符"
+        fields["name"] = name
+    if not partial or "description" in data:
+        description = data.get("description", "")
+        if description is None:
+            description = ""
+        if not isinstance(description, str):
+            return None, "课程描述必须是字符串"
+        description = description.strip()
+        if len(description) > 500:
+            return None, "课程描述不能超过 500 个字符"
+        fields["description"] = description
+    return fields, None
 
 
 def create_app(config: Config = None) -> Flask:
@@ -90,6 +132,60 @@ def create_app(config: Config = None) -> Flask:
     def api_health():
         return jsonify({"ok": True})
 
+    # ---- 课程 ----
+
+    @app.get("/api/courses")
+    def list_courses():
+        return jsonify([_course_public(c) for c in store.list_courses()])
+
+    @app.post("/api/courses")
+    def create_course():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "请求体必须是 JSON 对象"}), 400
+        fields, error = _parse_course_payload(data)
+        if error:
+            return jsonify({"error": error}), 400
+        course = store.create_course(fields["name"], fields.get("description", ""))
+        return jsonify(_course_public(store.get_course_with_stats(course["id"]))), 201
+
+    @app.get("/api/courses/<course_id>")
+    def get_course(course_id):
+        course = store.get_course_with_stats(course_id)
+        if course is None:
+            return jsonify({"error": "课程不存在"}), 404
+        return jsonify(_course_public(course))
+
+    @app.patch("/api/courses/<course_id>")
+    def update_course(course_id):
+        if store.get_course(course_id) is None:
+            return jsonify({"error": "课程不存在"}), 404
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "请求体必须是 JSON 对象"}), 400
+        fields, error = _parse_course_payload(data, partial=True)
+        if error:
+            return jsonify({"error": error}), 400
+        if not fields:
+            return jsonify({"error": "没有可更新的字段"}), 400
+        store.update_course(course_id, **fields)
+        return jsonify(_course_public(store.get_course_with_stats(course_id)))
+
+    @app.delete("/api/courses/<course_id>")
+    def delete_course(course_id):
+        if store.get_course(course_id) is None:
+            return jsonify({"error": "课程不存在"}), 404
+        active = store.course_active_count(course_id)
+        if active:
+            return jsonify(
+                {"error": f"课程中还有 {active} 个视频正在处理，请等待完成后再删除"}
+            ), 409
+        job_ids = store.course_job_ids(course_id)
+        for job_id in job_ids:
+            manager.delete_job(job_id)
+        store.delete_course(course_id)
+        return jsonify({"ok": True, "deleted_videos": len(job_ids)})
+
     # ---- 任务 ----
 
     @app.post("/api/transcriptions")
@@ -100,6 +196,11 @@ def create_app(config: Config = None) -> Flask:
         provider_id = (request.form.get("provider") or "").strip()
         if provider_id not in providers:
             return jsonify({"error": f"转写服务商不可用: {provider_id}（请检查密钥配置）"}), 400
+        course_id = (request.form.get("course_id") or "").strip()
+        if not course_id:
+            return jsonify({"error": "请选择课程"}), 400
+        if store.get_course(course_id) is None:
+            return jsonify({"error": "课程不存在"}), 400
 
         options = {}
         raw_options = request.form.get("options")
@@ -133,6 +234,7 @@ def create_app(config: Config = None) -> Flask:
 
         job = store.create(
             id=job_id,
+            course_id=course_id,
             original_name=original_name,
             provider=provider_id,
             options=json.dumps(options, ensure_ascii=False),
@@ -149,7 +251,8 @@ def create_app(config: Config = None) -> Flask:
             limit = max(1, min(200, int(request.args.get("limit", 50))))
         except ValueError:
             limit = 50
-        return jsonify([_public(j) for j in store.list(limit=limit)])
+        course_id = request.args.get("course_id") or None
+        return jsonify([_public(j) for j in store.list(limit=limit, course_id=course_id)])
 
     @app.get("/api/transcriptions/<job_id>")
     def get_transcription(job_id):

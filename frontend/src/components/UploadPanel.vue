@@ -3,6 +3,9 @@ import { computed, onMounted, ref } from 'vue'
 import { getConfig, uploadVideo } from '../api/client'
 import { formatBytes } from '../utils/format'
 
+const props = defineProps({
+  courseId: { type: String, required: true },
+})
 const emit = defineEmits(['uploaded'])
 
 const config = ref(null)
@@ -21,7 +24,9 @@ const VIDEO_EXTS = ['.mp4', '.mov', '.mkv', '.avi', '.webm', '.flv', '.wmv', '.m
 const providers = computed(() => config.value?.providers || [])
 const currentProvider = computed(() => providers.value.find((p) => p.id === provider.value))
 const hasConfigured = computed(() => providers.value.some((p) => p.configured))
-const canSubmit = computed(() => !!(file.value && currentProvider.value?.configured && !uploading.value))
+const canSubmit = computed(
+  () => !!(file.value && props.courseId && currentProvider.value?.configured && !uploading.value)
+)
 
 onMounted(async () => {
   try {
@@ -76,7 +81,7 @@ async function submit() {
       options.engine = tencentEngine.value
       options.speaker_diarization = speakerDiarization.value
     }
-    const job = await uploadVideo(file.value, provider.value, options, (p) => {
+    const job = await uploadVideo(file.value, provider.value, options, props.courseId, (p) => {
       uploadProgress.value = p
     })
     emit('uploaded', job)

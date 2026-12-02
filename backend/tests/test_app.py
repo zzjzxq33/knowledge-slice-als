@@ -39,17 +39,24 @@ class ApiTest(unittest.TestCase):
         config.tencent_secret_id = config.tencent_secret_key = ""
         self.app = create_app(config)
         self.client = self.app.test_client()
+        resp = self.client.post(
+            "/api/courses", json={"name": "测试课程", "description": "测试用课程"}
+        )
+        self.assertEqual(resp.status_code, 201, resp.get_json())
+        self.course_id = resp.get_json()["id"]
 
     def tearDown(self):
         manager = self.app.extensions["manager"]
         manager.shutdown()
         self.tmp.cleanup()
 
-    def _upload(self, video: Path, provider: str = "mock") -> dict:
+    def _upload(self, video: Path, provider: str = "mock",
+                course_id: str | None = None) -> dict:
         with open(video, "rb") as f:
             resp = self.client.post(
                 "/api/transcriptions",
-                data={"file": (f, video.name), "provider": provider},
+                data={"file": (f, video.name), "provider": provider,
+                      "course_id": course_id or self.course_id},
                 content_type="multipart/form-data",
             )
         self.assertEqual(resp.status_code, 202, resp.get_json())
@@ -70,6 +77,8 @@ class ApiTest(unittest.TestCase):
         job = self._upload(video)
         self.assertEqual(job["status"], "pending")
         self.assertEqual(job["original_name"], "test.mp4")
+        self.assertEqual(job["course_id"], self.course_id)
+        self.assertEqual(job["course_name"], "测试课程")
 
         done = self._wait_complete(job["id"])
         self.assertEqual(done["status"], "completed", done)
@@ -103,6 +112,15 @@ class ApiTest(unittest.TestCase):
             self.client.post(f"/api/transcriptions/{job['id']}/retry").status_code, 409
         )
 
+        # 课程统计与按课程过滤
+        course = self.client.get(f"/api/courses/{self.course_id}").get_json()
+        self.assertEqual(course["video_count"], 1)
+        self.assertEqual(course["completed_count"], 1)
+        self.assertGreater(course["total_duration"], 0)
+        self.assertEqual(
+            len(self.client.get(f"/api/transcriptions?course_id={self.course_id}").get_json()), 1
+        )
+
         # 列表与删除
         jobs = self.client.get("/api/transcriptions").get_json()
         self.assertEqual(len(jobs), 1)
@@ -128,7 +146,7 @@ class ApiTest(unittest.TestCase):
             resp = self.client.post(
                 "/api/transcriptions",
                 data={"file": (f, "retry.mp4"), "provider": "mock",
-                      "options": '{"fail": true}'},
+                      "course_id": self.course_id, "options": '{"fail": true}'},
                 content_type="multipart/form-data",
             )
         job = resp.get_json()
@@ -156,7 +174,23 @@ class ApiTest(unittest.TestCase):
         with open(video, "rb") as f:
             resp = self.client.post(
                 "/api/transcriptions",
-                data={"file": (f, "t.mp4"), "provider": "xfyun"},
+                data={"file": (f, "t.mp4"), "provider": "xfyun",
+                      "course_id": self.course_id},
+                content_type="multipart/form-data",
+            )
+        self.assertEqual(resp.status_code, 400)
+        # 缺少课程 / 课程不存在
+        with open(video, "rb") as f:
+            resp = self.client.post(
+                "/api/transcriptions",
+                data={"file": (f, "t.mp4"), "provider": "mock"},
+                content_type="multipart/form-data",
+            )
+        self.assertEqual(resp.status_code, 400)
+        with open(video, "rb") as f:
+            resp = self.client.post(
+                "/api/transcriptions",
+                data={"file": (f, "t.mp4"), "provider": "mock", "course_id": "nope"},
                 content_type="multipart/form-data",
             )
         self.assertEqual(resp.status_code, 400)
@@ -166,7 +200,8 @@ class ApiTest(unittest.TestCase):
         with open(silent, "rb") as f:
             resp = self.client.post(
                 "/api/transcriptions",
-                data={"file": (f, "silent.mp4"), "provider": "mock"},
+                data={"file": (f, "silent.mp4"), "provider": "mock",
+                      "course_id": self.course_id},
                 content_type="multipart/form-data",
             )
         self.assertEqual(resp.status_code, 400)
@@ -179,6 +214,69 @@ class ApiTest(unittest.TestCase):
         self.assertFalse(by_id["xfyun"]["configured"])
         self.assertFalse(by_id["tencent"]["configured"])
 
+    def test_course_crud_and_cascade(self):
+        # 创建
+        resp = self.client.post(
+            "/api/courses", json={"name": "线性代数", "description": "课程描述"}
+        )
+        self.assertEqual(resp.status_code, 201)
+        course = resp.get_json()
+        self.assertEqual(course["name"], "线性代数")
+        self.assertEqual(course["video_count"], 0)
+        # 校验
+        self.assertEqual(self.client.post("/api/courses", json={"name": "  "}).status_code, 400)
+        self.assertEqual(
+            self.client.post("/api/courses", json={"name": "x" * 101}).status_code, 400
+        )
+        self.assertEqual(
+            self.client.post("/api/courses", json={"name": "x", "description": "y" * 501}).status_code,
+            400,
+        )
+        # 更新
+        resp = self.client.patch(
+            f"/api/courses/{course['id']}", json={"name": "线性代数（上）"}
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.get_json()["name"], "线性代数（上）")
+        self.assertEqual(self.client.patch("/api/courses/nope", json={"name": "x"}).status_code, 404)
+        # 上传视频并等待完成
+        video = self.root / "lesson.mp4"
+        make_test_video(video, seconds=2)
+        job = self._upload(video, course_id=course["id"])
+        self._wait_complete(job["id"])
+        detail = self.client.get(f"/api/courses/{course['id']}").get_json()
+        self.assertEqual(detail["video_count"], 1)
+        self.assertEqual(detail["completed_count"], 1)
+        self.assertGreater(detail["total_duration"], 0)
+        # 按课程过滤
+        self.assertEqual(
+            len(self.client.get(f"/api/transcriptions?course_id={course['id']}").get_json()), 1
+        )
+        self.assertEqual(
+            len(self.client.get(f"/api/transcriptions?course_id={self.course_id}").get_json()), 0
+        )
+        # 级联删除课程与视频文件
+        job_dir = self.app.config["APP_CONFIG"].job_dir(job["id"])
+        self.assertTrue(job_dir.exists())
+        resp = self.client.delete(f"/api/courses/{course['id']}")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.get_json()["deleted_videos"], 1)
+        self.assertFalse(job_dir.exists())
+        self.assertEqual(self.client.get(f"/api/courses/{course['id']}").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/transcriptions/{job['id']}").status_code, 404)
+        self.assertEqual(self.client.delete("/api/courses/nope").status_code, 404)
+
+    def test_delete_course_blocked_when_active(self):
+        store = self.app.extensions["store"]
+        store.create(
+            id="activejob", course_id=self.course_id, original_name="active.mp4",
+            provider="mock", options="{}", video_filename="source.mp4",
+            audio_filename="audio.wav",
+        )
+        resp = self.client.delete(f"/api/courses/{self.course_id}")
+        self.assertEqual(resp.status_code, 409)
+        self.assertIn("正在处理", resp.get_json()["error"])
+
     def test_failed_job(self):
         video = self.root / "fail.mp4"
         make_test_video(video, seconds=2)
@@ -186,7 +284,7 @@ class ApiTest(unittest.TestCase):
             resp = self.client.post(
                 "/api/transcriptions",
                 data={"file": (f, "fail.mp4"), "provider": "mock",
-                      "options": '{"fail": true}'},
+                      "course_id": self.course_id, "options": '{"fail": true}'},
                 content_type="multipart/form-data",
             )
         job = resp.get_json()
