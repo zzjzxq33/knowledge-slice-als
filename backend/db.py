@@ -460,6 +460,80 @@ class JobStore:
         )
         return rows[0] if rows else None
 
+    def list_job_links(self, job_id: str) -> list[dict]:
+        return self._read(
+            "SELECT ns.*, gn.name AS node_name, j.original_name AS job_name "
+            "FROM node_segments ns "
+            "LEFT JOIN graph_nodes gn ON gn.graph_id = ns.graph_id "
+            "AND gn.external_id = ns.node_external_id "
+            "LEFT JOIN jobs j ON j.id = ns.job_id "
+            "WHERE ns.job_id = ? ORDER BY ns.created_at",
+            (job_id,),
+        )
+
+    def graph_node_external_ids(self, graph_id: str) -> set[str]:
+        rows = self._read(
+            "SELECT external_id FROM graph_nodes WHERE graph_id = ?", (graph_id,)
+        )
+        return {row["external_id"] for row in rows}
+
+    def move_job_with_links(self, job_id: str, target_course_id: str,
+                            link_policy: str, target_graph_id: str | None = None) -> dict:
+        """移动视频并按策略处理知识点关联；视频与关联在同一个事务内变更。"""
+        stats = {"links_total": 0, "links_moved": 0, "links_dropped": 0, "links_kept": 0}
+        now = utcnow_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    rows = conn.execute(
+                        "SELECT id, graph_id, node_external_id FROM node_segments "
+                        "WHERE job_id = ?",
+                        (job_id,),
+                    ).fetchall()
+                    stats["links_total"] = len(rows)
+
+                    if link_policy == "drop":
+                        conn.execute("DELETE FROM node_segments WHERE job_id = ?", (job_id,))
+                        stats["links_dropped"] = len(rows)
+                    elif link_policy == "move":
+                        target_ids = {
+                            row["external_id"]
+                            for row in conn.execute(
+                                "SELECT external_id FROM graph_nodes WHERE graph_id = ?",
+                                (target_graph_id,),
+                            ).fetchall()
+                        }
+                        for row in rows:
+                            if row["node_external_id"] in target_ids:
+                                cursor = conn.execute(
+                                    "UPDATE OR IGNORE node_segments SET graph_id = ? WHERE id = ?",
+                                    (target_graph_id, row["id"]),
+                                )
+                                if cursor.rowcount:
+                                    stats["links_moved"] += 1
+                                else:
+                                    # 目标图谱已有相同关联，删除旧记录
+                                    conn.execute(
+                                        "DELETE FROM node_segments WHERE id = ?", (row["id"],)
+                                    )
+                                    stats["links_dropped"] += 1
+                            else:
+                                conn.execute(
+                                    "DELETE FROM node_segments WHERE id = ?", (row["id"],)
+                                )
+                                stats["links_dropped"] += 1
+                    else:
+                        stats["links_kept"] = len(rows)
+
+                    conn.execute(
+                        "UPDATE jobs SET course_id = ?, updated_at = ? WHERE id = ?",
+                        (target_course_id, now, job_id),
+                    )
+                return stats
+            finally:
+                conn.close()
+
     def replace_auto_links(self, job_id: str, graph_id: str, links: list[dict]) -> int:
         """替换该视频的自动关联；手动关联保留。返回实际新增条数。"""
         now = utcnow_iso()

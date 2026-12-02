@@ -8,7 +8,7 @@
 ## 功能
 
 - **课程化管理**：首页展示课程列表，每个课程可包含多个视频；支持新建、改名、删除课程
-- 视频可在课程之间移动（课程视频列表或视频详情页均可操作）
+- 视频可在课程之间移动（课程视频列表或视频详情页均可操作），移动时可选择保留/迁移/清空知识点关联
 - 删除课程会级联删除课程内视频与文字稿；有正在处理的任务时禁止删除
 - **知识图谱**：导入 JSON 后在课程页可视化（横向/径向树、节点详情），支持从参考站点用脚本抓取
 - **知识点 → 视频时间轴**：在节点详情关联课程文字稿片段，点击直接跳转到视频对应时间播放
@@ -158,7 +158,8 @@ ENABLE_MOCK_PROVIDER=1        # 前端出现「模拟转写」选项，无需密
 | GET | `/api/transcriptions/<id>/result` | 带时间轴的文字稿 |
 | GET | `/api/transcriptions/<id>/export?format=srt\|vtt\|txt` | 导出字幕 |
 | GET | `/api/transcriptions/<id>/video` | 视频回放（支持 Range） |
-| PATCH | `/api/transcriptions/<id>` | 移动视频到其他课程（JSON：`course_id`） |
+| GET | `/api/transcriptions/<id>/move-preview?course_id=<target>` | 移动前关联统计（总数/可迁移/无法匹配） |
+| PATCH | `/api/transcriptions/<id>` | 移动视频到其他课程（JSON：`course_id`、`link_policy=keep\|move\|drop`） |
 | POST | `/api/transcriptions/<id>/retry` | 失败任务重试（复用已上传视频，无需重新上传） |
 | DELETE | `/api/transcriptions/<id>` | 删除任务及文件 |
 | GET | `/api/config` | 服务商可用性、上传限制等 |
@@ -214,6 +215,19 @@ AI 关联会标记 `AI` 来源和置信度，可像手动关联一样删除或�
 关联关系保存在 `node_segments` 表：以图谱 + 节点 `external_id` 为稳定键，
 重新导入同一份图谱不会丢失；删除视频或课程会自动清理相关关联。
 
+### 移动视频时的关联策略
+
+移动弹窗会先统计该视频的知识点关联，并提供三种策略：
+
+- **保留在原课程图谱**（`keep`）：视频移动，关联仍属于原课程；
+- **迁移到目标课程图谱**（`move`）：目标图谱存在相同 `external_id` 的节点时迁移，
+  无法匹配的关联会被删除；目标课程没有图谱时不可选；
+- **清空该视频的所有关联**（`drop`）：删除全部知识点关联。
+
+预览接口：`GET /api/transcriptions/<id>/move-preview?course_id=<target>`，
+返回 `links_total`、`links_matched`、`links_unmatched`、`target_has_graph`。
+移动操作在同一个数据库事务内完成视频归属和关联变更。
+
 ## 测试
 
 ```bash
@@ -221,7 +235,7 @@ cd backend
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-覆盖：课程 CRUD/统计/级联删除、旧库自动迁移、知识图谱导入/替换/校验、知识点关联视频片段、AI 自动对齐（AI 调用 mock）、任务全流程（模拟转写）、上传校验、无音轨视频拒绝、SRT/VTT/TXT 导出、视频 Range 请求、静音检测、分片规划、切句。
+覆盖：课程 CRUD/统计/级联删除、旧库自动迁移、知识图谱导入/替换/校验、知识点关联视频片段、移动视频时的 keep/move/drop 关联策略、AI 自动对齐（AI 调用 mock）、任务全流程（模拟转写）、上传校验、无音轨视频拒绝、SRT/VTT/TXT 导出、视频 Range 请求、静音检测、分片规划、切句。
 
 ## 目录结构
 

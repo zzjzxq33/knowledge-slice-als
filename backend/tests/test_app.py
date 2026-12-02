@@ -503,6 +503,129 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.client.delete(f"/api/transcriptions/{job['id']}").status_code, 200)
         self.assertEqual(store.list_node_links(graph["id"], "p1"), [])
 
+    def test_move_job_link_policies(self):
+        graph_a = {
+            "graph": {"name": "A 图谱"},
+            "nodes": [
+                {"id": "root", "name": "根"},
+                {"id": "p1", "parent_id": "root", "name": "知识点1",
+                 "level": 4, "type": "knowledge_point"},
+                {"id": "p2", "parent_id": "root", "name": "知识点2",
+                 "level": 4, "type": "knowledge_point"},
+            ],
+            "edges": [],
+        }
+        graph_b = {
+            "graph": {"name": "B 图谱"},
+            "nodes": [
+                {"id": "root", "name": "根"},
+                {"id": "p1", "parent_id": "root", "name": "知识点1",
+                 "level": 4, "type": "knowledge_point"},
+            ],
+            "edges": [],
+        }
+        self.client.post(
+            f"/api/courses/{self.course_id}/graph/import", json=graph_a
+        )
+        target = self.client.post("/api/courses", json={"name": "目标课程B"}).get_json()
+        self.client.post(
+            f"/api/courses/{target['id']}/graph/import", json=graph_b
+        )
+        no_graph = self.client.post("/api/courses", json={"name": "无图谱课程"}).get_json()
+
+        video = self.root / "move-links.mp4"
+        make_test_video(video, seconds=2)
+        job = self._upload(video)
+        self._wait_complete(job["id"])
+        for node_id in ("p1", "p2"):
+            resp = self.client.post(
+                f"/api/courses/{self.course_id}/graph/nodes/{node_id}/links",
+                json={"job_id": job["id"], "segment_id": 0},
+            )
+            self.assertEqual(resp.status_code, 201, resp.get_json())
+
+        preview = self.client.get(
+            f"/api/transcriptions/{job['id']}/move-preview?course_id={target['id']}"
+        ).get_json()
+        self.assertEqual(preview["links_total"], 2)
+        self.assertEqual(preview["links_matched"], 1)
+        self.assertEqual(preview["links_unmatched"], 1)
+        self.assertTrue(preview["target_has_graph"])
+        self.assertEqual(preview["target_graph"]["node_count"], 2)
+
+        preview_empty = self.client.get(
+            f"/api/transcriptions/{job['id']}/move-preview?course_id={no_graph['id']}"
+        ).get_json()
+        self.assertFalse(preview_empty["target_has_graph"])
+        self.assertEqual(preview_empty["links_matched"], 0)
+        self.assertEqual(preview_empty["links_unmatched"], 2)
+        resp = self.client.patch(
+            f"/api/transcriptions/{job['id']}",
+            json={"course_id": no_graph["id"], "link_policy": "move"},
+        )
+        self.assertEqual(resp.status_code, 400)
+
+        # keep：关联留在原课程图谱
+        resp = self.client.patch(
+            f"/api/transcriptions/{job['id']}",
+            json={"course_id": target["id"], "link_policy": "keep"},
+        )
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        body = resp.get_json()
+        self.assertEqual(body["links_total"], 2)
+        self.assertEqual(body["links_kept"], 2)
+        self.assertEqual(
+            len(self.client.get(
+                f"/api/courses/{self.course_id}/graph/nodes/p1/links"
+            ).get_json()["links"]), 1
+        )
+        self.assertEqual(
+            len(self.client.get(
+                f"/api/courses/{target['id']}/graph/nodes/p1/links"
+            ).get_json()["links"]), 0
+        )
+
+        # move：迁移 p1，删除无法匹配的 p2
+        resp = self.client.patch(
+            f"/api/transcriptions/{job['id']}",
+            json={"course_id": target["id"], "link_policy": "move"},
+        )
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        body = resp.get_json()
+        self.assertEqual(body["links_moved"], 1)
+        self.assertEqual(body["links_dropped"], 1)
+        self.assertEqual(
+            len(self.client.get(
+                f"/api/courses/{self.course_id}/graph/nodes/p1/links"
+            ).get_json()["links"]), 0
+        )
+        self.assertEqual(
+            len(self.client.get(
+                f"/api/courses/{target['id']}/graph/nodes/p1/links"
+            ).get_json()["links"]), 1
+        )
+
+        # drop：清空关联
+        resp = self.client.patch(
+            f"/api/transcriptions/{job['id']}",
+            json={"course_id": self.course_id, "link_policy": "drop"},
+        )
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        self.assertEqual(resp.get_json()["links_dropped"], 1)
+        self.assertEqual(
+            len(self.client.get(
+                f"/api/courses/{target['id']}/graph/nodes/p1/links"
+            ).get_json()["links"]), 0
+        )
+
+        self.assertEqual(
+            self.client.patch(
+                f"/api/transcriptions/{job['id']}",
+                json={"course_id": target["id"], "link_policy": "bad"},
+            ).status_code,
+            400,
+        )
+
     def test_auto_link_with_ai(self):
         self.client.post(
             f"/api/courses/{self.course_id}/graph/import", json=self._graph_payload()

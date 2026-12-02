@@ -743,9 +743,38 @@ def create_app(config: Config = None) -> Flask:
         # conditional=True 支持 Range 请求，前端 video 标签拖动进度条依赖它
         return send_file(video_path, mimetype=mimetype, conditional=True)
 
+    @app.get("/api/transcriptions/<job_id>/move-preview")
+    def move_preview(job_id):
+        job = store.get(job_id)
+        if job is None:
+            return jsonify({"error": "任务不存在"}), 404
+        target_id = (request.args.get("course_id") or "").strip()
+        if not target_id:
+            return jsonify({"error": "请选择目标课程"}), 400
+        if store.get_course(target_id) is None:
+            return jsonify({"error": "目标课程不存在"}), 404
+        links = store.list_job_links(job_id)
+        target_graph = store.get_graph(target_id)
+        matched = 0
+        if target_graph is not None:
+            target_ids = store.graph_node_external_ids(target_graph["id"])
+            matched = sum(
+                1 for link in links if link["node_external_id"] in target_ids
+            )
+        return jsonify({
+            "links_total": len(links),
+            "links_matched": matched,
+            "links_unmatched": len(links) - matched,
+            "target_has_graph": target_graph is not None,
+            "target_graph": (
+                _graph_summary_public(store.get_graph_summary(target_id))
+                if target_graph else None
+            ),
+        })
+
     @app.patch("/api/transcriptions/<job_id>")
     def update_transcription(job_id):
-        """移动视频到其他课程。"""
+        """移动视频到其他课程，并按策略处理知识点关联。"""
         job = store.get(job_id)
         if job is None:
             return jsonify({"error": "任务不存在"}), 404
@@ -758,8 +787,23 @@ def create_app(config: Config = None) -> Flask:
         course_id = course_id.strip()
         if store.get_course(course_id) is None:
             return jsonify({"error": "目标课程不存在"}), 400
-        store.update(job_id, course_id=course_id)
-        return jsonify(_public(store.get(job_id)))
+        link_policy = str(data.get("link_policy") or "keep").strip().lower()
+        if link_policy not in ("keep", "move", "drop"):
+            return jsonify({"error": "link_policy 必须是 keep / move / drop"}), 400
+
+        target_graph = None
+        if link_policy == "move":
+            target_graph = store.get_graph(course_id)
+            if target_graph is None:
+                return jsonify({"error": "目标课程还没有知识图谱，无法迁移关联"}), 400
+
+        stats = store.move_job_with_links(
+            job_id, course_id, link_policy,
+            target_graph["id"] if target_graph else None,
+        )
+        payload = _public(store.get(job_id))
+        payload.update({"link_policy": link_policy, **stats})
+        return jsonify(payload)
 
     @app.post("/api/transcriptions/<job_id>/retry")
     def retry_transcription(job_id):

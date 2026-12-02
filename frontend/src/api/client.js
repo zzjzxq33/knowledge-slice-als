@@ -66,8 +66,21 @@ export async function deleteJob(id) {
   return (await api.delete(`/transcriptions/${id}`)).data
 }
 
-export async function moveJob(id, courseId) {
-  return (await api.patch(`/transcriptions/${id}`, { course_id: courseId })).data
+export async function getMovePreview(jobId, courseId) {
+  return (
+    await api.get(`/transcriptions/${jobId}/move-preview`, {
+      params: { course_id: courseId },
+    })
+  ).data
+}
+
+export async function moveJob(id, courseId, linkPolicy = 'keep') {
+  return (
+    await api.patch(`/transcriptions/${id}`, {
+      course_id: courseId,
+      link_policy: linkPolicy,
+    })
+  ).data
 }
 
 export async function getResult(id) {

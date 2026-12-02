@@ -177,8 +177,18 @@ async function retry() {
 }
 
 function onMoved(updated) {
+  let detail = ''
+  if (updated.link_policy === 'move') {
+    if (updated.links_moved) detail += `，迁移 ${updated.links_moved} 条关联`
+    if (updated.links_dropped) detail += `，删除 ${updated.links_dropped} 条无法匹配的关联`
+  } else if (updated.link_policy === 'drop' && updated.links_dropped) {
+    detail = `，清空 ${updated.links_dropped} 条关联`
+  } else if (updated.link_policy === 'keep' && updated.links_kept) {
+    detail = `，${updated.links_kept} 条关联保留在原课程`
+  }
   job.value = updated
-  showSnack(`已移动到「${updated.course_name}」`)
+  showSnack(`已移动到「${updated.course_name}」${detail}`)
+  loadAiContext()
 }
 
 async function loadAiContext() {
