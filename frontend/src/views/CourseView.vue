@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { deleteCourse, deleteJob, getCourse, listJobs } from '../api/client'
 import CourseFormDialog from '../components/CourseFormDialog.vue'
+import ImportGraphDialog from '../components/ImportGraphDialog.vue'
 import JobList from '../components/JobList.vue'
 import MoveVideoDialog from '../components/MoveVideoDialog.vue'
 import UploadPanel from '../components/UploadPanel.vue'
@@ -20,6 +21,7 @@ const deleteOpen = ref(false)
 const deleting = ref(false)
 const moveOpen = ref(false)
 const moveTarget = ref(null)
+const graphImportOpen = ref(false)
 const snackbar = ref(false)
 const snackText = ref('')
 let pollTimer = null
@@ -59,6 +61,15 @@ function openMove(job) {
 function onMoved(updated) {
   showSnack(`已移动到「${updated.course_name}」`)
   refresh()
+}
+
+function openGraph() {
+  router.push({ name: 'course-graph', params: { id: props.id } })
+}
+
+function onGraphImported() {
+  showSnack('知识图谱已导入')
+  router.push({ name: 'course-graph', params: { id: props.id } })
 }
 
 function onUploaded() {
@@ -165,6 +176,55 @@ onUnmounted(() => {
         </v-chip>
       </div>
 
+      <v-card
+        class="mb-5"
+        :variant="course.graph ? 'tonal' : 'outlined'"
+        :color="course.graph ? 'secondary' : undefined"
+      >
+        <v-card-item>
+          <template #prepend>
+            <v-avatar color="secondary" :variant="course.graph ? 'flat' : 'tonal'" size="44">
+              <v-icon icon="mdi-graph-outline" />
+            </v-avatar>
+          </template>
+          <v-card-title>知识图谱</v-card-title>
+          <v-card-subtitle>
+            <template v-if="course.graph">
+              {{ course.graph.name }} · {{ course.graph.node_count }} 个节点
+              <template v-if="course.graph.edge_count">
+                · {{ course.graph.edge_count }} 条关联边
+              </template>
+            </template>
+            <template v-else>尚未导入。用爬取脚本导出 JSON 后在这里导入。</template>
+          </v-card-subtitle>
+        </v-card-item>
+        <v-card-actions class="px-4 pb-3">
+          <v-spacer />
+          <template v-if="course.graph">
+            <v-btn
+              color="secondary"
+              variant="flat"
+              prepend-icon="mdi-graph-outline"
+              @click="openGraph"
+            >
+              查看图谱
+            </v-btn>
+            <v-btn variant="text" prepend-icon="mdi-upload" @click="graphImportOpen = true">
+              重新导入
+            </v-btn>
+          </template>
+          <v-btn
+            v-else
+            color="secondary"
+            variant="flat"
+            prepend-icon="mdi-upload"
+            @click="graphImportOpen = true"
+          >
+            导入 JSON
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+
       <v-row>
         <v-col cols="12" md="5" lg="4">
           <UploadPanel :course-id="course.id" @uploaded="onUploaded" />
@@ -191,6 +251,14 @@ onUnmounted(() => {
       :job="moveTarget"
       :current-course-id="course?.id || ''"
       @moved="onMoved"
+    />
+
+    <ImportGraphDialog
+      v-model="graphImportOpen"
+      :course-id="id"
+      :has-graph="!!course?.graph"
+      :graph-name="course?.graph?.name || ''"
+      @imported="onGraphImported"
     />
 
     <v-dialog v-model="deleteOpen" max-width="460">

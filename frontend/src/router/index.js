@@ -12,6 +12,12 @@ const router = createRouter({
       props: true,
     },
     {
+      path: '/courses/:id/graph',
+      name: 'course-graph',
+      component: () => import('../views/CourseGraphView.vue'),
+      props: true,
+    },
+    {
       path: '/jobs/:id',
       name: 'job',
       component: () => import('../views/JobView.vue'),

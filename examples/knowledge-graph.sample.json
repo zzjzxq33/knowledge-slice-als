@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "graph": {
+    "type": "knowledge",
+    "name": "示例课程知识图谱",
+    "source": "sample",
+    "source_url": ""
+  },
+  "nodes": [
+    { "id": "root", "parent_id": null, "name": "示例课程", "type": "course", "level": 1, "sort_order": 0 },
+    { "id": "ch1", "parent_id": "root", "name": "第一章", "type": "chapter", "level": 2, "sort_order": 0 },
+    { "id": "s1", "parent_id": "ch1", "name": "第一节", "type": "section", "level": 3, "sort_order": 0 },
+    {
+      "id": "p1",
+      "parent_id": "s1",
+      "name": "示例知识点 A",
+      "type": "knowledge_point",
+      "level": 4,
+      "sort_order": 0,
+      "description": "这是示例知识点 A 的描述。",
+      "metadata": { "hasResource": 1, "masteryValue": 0.6 }
+    },
+    {
+      "id": "p2",
+      "parent_id": "s1",
+      "name": "示例知识点 B",
+      "type": "knowledge_point",
+      "level": 4,
+      "sort_order": 1,
+      "metadata": { "hasResource": 0, "masteryValue": -1 }
+    }
+  ],
+  "edges": [
+    { "source": "p1", "target": "p2", "relation": "related", "weight": 1 }
+  ]
+}

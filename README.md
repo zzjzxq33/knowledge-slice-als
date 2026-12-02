@@ -10,6 +10,8 @@
 - **课程化管理**：首页展示课程列表，每个课程可包含多个视频；支持新建、改名、删除课程
 - 视频可在课程之间移动（课程视频列表或视频详情页均可操作）
 - 删除课程会级联删除课程内视频与文字稿；有正在处理的任务时禁止删除
+- **知识图谱**：导入 JSON 后在课程页可视化（横向/径向树、节点详情），支持从参考站点用脚本抓取
+- 知识点 → 视频时间轴跳转（下一步）
 - 课程内视频上传（MP4 / MOV / MKV / AVI / WEBM 等），上传上限可配置
 - ffmpeg 自动提取音轨，统一转为 16kHz 单声道 PCM，并带进度回报
 - 两种转写服务商可切换：
@@ -107,9 +109,11 @@ ENABLE_MOCK_PROVIDER=1        # 前端出现「模拟转写」选项，无需密
 | --- | --- | --- |
 | GET | `/api/courses` | 课程列表（含视频数、总时长、任务状态统计） |
 | POST | `/api/courses` | 新建课程（JSON：`name`、`description`） |
-| GET | `/api/courses/<id>` | 课程详情与统计 |
+| GET | `/api/courses/<id>` | 课程详情与统计（含知识图谱摘要） |
 | PATCH | `/api/courses/<id>` | 修改课程名称/描述 |
 | DELETE | `/api/courses/<id>` | 删除课程及其视频（有进行中任务时返回 409） |
+| GET | `/api/courses/<id>/graph` | 获取课程知识图谱（节点 + 关联边） |
+| POST | `/api/courses/<id>/graph/import` | 导入/替换课程知识图谱（JSON） |
 | POST | `/api/transcriptions` | 上传视频创建转写任务（multipart：`file`、`provider`、`course_id`、`options` JSON） |
 | GET | `/api/transcriptions` | 任务列表，可用 `?course_id=` 按课程过滤 |
 | GET | `/api/transcriptions/<id>` | 任务状态与进度 |
@@ -123,6 +127,44 @@ ENABLE_MOCK_PROVIDER=1        # 前端出现「模拟转写」选项，无需密
 
 腾讯云 `options` 示例：`{"engine": "16k_zh", "speaker_diarization": true}`
 
+## 知识图谱
+
+### 导入格式
+
+课程页点击「导入 JSON」，选择图谱文件即可。示例见
+[`examples/knowledge-graph.sample.json`](examples/knowledge-graph.sample.json)：
+
+```json
+{
+  "version": 1,
+  "graph": { "type": "knowledge", "name": "线性代数与几何", "source": "icourse.bupt.edu.cn" },
+  "nodes": [
+    { "id": "root", "parent_id": null, "name": "课程", "type": "course", "level": 1 },
+    { "id": "p1", "parent_id": "root", "name": "行列式", "type": "chapter", "level": 2 }
+  ],
+  "edges": [
+    { "source": "p1", "target": "root", "relation": "related", "weight": 1 }
+  ]
+}
+```
+
+- 节点通过 `parent_id` 表达层级；`edges` 用于跨层级关联边。
+- `level` 缺省时按父子深度计算；`type` 缺省时按层级推断
+  （1=课程、2=章、3=节、≥4=知识点）。
+- 重新导入会整体替换该课程的知识图谱。
+
+### 从参考站点爬取
+
+参考站点（如 BUPT 自适应学习中心）的图谱数据在页面 SVG 的 `__data__` 中，
+“导出”按钮只导出 JPEG。使用 [`tools/scrape_knowledge_graph.js`](tools/scrape_knowledge_graph.js)：
+
+1. 打开知识图谱页面 → DevTools Console；
+2. 粘贴脚本内容并回车，下载 JSON；
+3. 在课程页导入该 JSON。
+
+也提供基于 Chrome DevTools Protocol 的自动化脚本：
+`tools/scrape-knowledge-graph-cdp.mjs`，详见 [`tools/README.md`](tools/README.md)。
+
 ## 测试
 
 ```bash
@@ -130,7 +172,7 @@ cd backend
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-覆盖：课程 CRUD/统计/级联删除、旧库自动迁移、任务全流程（模拟转写）、上传校验、无音轨视频拒绝、SRT/VTT/TXT 导出、视频 Range 请求、静音检测、分片规划、切句。
+覆盖：课程 CRUD/统计/级联删除、旧库自动迁移、知识图谱导入/替换/校验、任务全流程（模拟转写）、上传校验、无音轨视频拒绝、SRT/VTT/TXT 导出、视频 Range 请求、静音检测、分片规划、切句。
 
 ## 目录结构
 
@@ -146,12 +188,19 @@ backend/
   tests/              unittest 测试
   storage/            上传视频、音轨、数据库（自动生成）
 frontend/
-  src/views/HomeView.vue        课程列表
-  src/views/CourseView.vue      课程详情：上传面板 + 课程视频列表
-  src/views/JobView.vue         播放器 + 时间轴文字稿联动
+  src/views/HomeView.vue            课程列表
+  src/views/CourseView.vue          课程详情：上传面板 + 视频列表 + 知识图谱入口
+  src/views/CourseGraphView.vue     知识图谱可视化
+  src/views/JobView.vue             播放器 + 时间轴文字稿联动
   src/components/CourseList.vue        课程卡片
   src/components/CourseFormDialog.vue  新建/编辑课程弹窗
   src/components/MoveVideoDialog.vue   移动视频到其他课程
+  src/components/ImportGraphDialog.vue 导入知识图谱 JSON
+tools/
+  scrape_knowledge_graph.js            DevTools Console 抓取脚本
+  scrape-knowledge-graph-cdp.mjs       CDP 自动化抓取脚本
+examples/
+  knowledge-graph.sample.json          知识图谱导入示例
 ```
 
 ## 常见问题

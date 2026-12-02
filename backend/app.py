@@ -26,6 +26,12 @@ ALLOWED_VIDEO_EXTS = {
     ".m4v", ".ts", ".mpg", ".mpeg", ".3gp", ".rmvb",
 }
 EXPORT_FORMATS = {"srt": segments_to_srt, "vtt": segments_to_vtt, "txt": segments_to_txt}
+GRAPH_TYPES = {"knowledge", "ability", "question"}
+MAX_GRAPH_NODES = 5000
+MAX_GRAPH_EDGES = 20000
+MAX_GRAPH_JSON_BYTES = 20 * 1024 * 1024
+MAX_NODE_METADATA_BYTES = 10 * 1024
+MAX_EDGE_METADATA_BYTES = 5 * 1024
 
 
 def _public(job: dict) -> dict:
@@ -58,9 +64,227 @@ def _course_public(course: dict) -> dict:
         "active_count": int(course.get("active_count") or 0),
         "failed_count": int(course.get("failed_count") or 0),
         "total_duration": round(course.get("total_duration") or 0, 1),
+        "graph_node_count": int(course.get("graph_node_count") or 0),
         "last_activity": course.get("last_activity") or course["updated_at"],
         "created_at": course["created_at"],
         "updated_at": course["updated_at"],
+    }
+
+
+def _graph_summary_public(graph: dict | None) -> dict | None:
+    if graph is None:
+        return None
+    return {
+        "id": graph["id"],
+        "type": graph["graph_type"],
+        "name": graph["name"],
+        "source": graph.get("source") or "",
+        "source_url": graph.get("source_url") or "",
+        "node_count": int(graph.get("node_count") or 0),
+        "edge_count": int(graph.get("edge_count") or 0),
+        "created_at": graph["created_at"],
+        "updated_at": graph["updated_at"],
+    }
+
+
+def _infer_node_type(level: int) -> str:
+    if level <= 1:
+        return "course"
+    if level == 2:
+        return "chapter"
+    if level == 3:
+        return "section"
+    return "knowledge_point"
+
+
+def _normalize_graph_payload(payload: dict, fallback_name: str) -> dict:
+    """校验并规范化导入 JSON；节点/边引用统一用输入中的节点 id。"""
+    meta = payload.get("graph") or {}
+    if not isinstance(meta, dict):
+        raise ValueError("graph 必须是 JSON 对象")
+    graph_type = str(meta.get("type") or "knowledge").strip()
+    if graph_type not in GRAPH_TYPES:
+        raise ValueError(f"不支持的图谱类型: {graph_type}")
+    name = str(meta.get("name") or fallback_name or "知识图谱").strip()[:200] or "知识图谱"
+    source = str(meta.get("source") or "").strip()[:200]
+    source_url = str(meta.get("source_url") or "").strip()[:500]
+
+    raw_nodes = payload.get("nodes")
+    if not isinstance(raw_nodes, list) or not raw_nodes:
+        raise ValueError("nodes 不能为空")
+    if len(raw_nodes) > MAX_GRAPH_NODES:
+        raise ValueError(f"节点数超过上限（{MAX_GRAPH_NODES}）")
+    raw_edges = payload.get("edges") or []
+    if not isinstance(raw_edges, list):
+        raise ValueError("edges 必须是数组")
+    if len(raw_edges) > MAX_GRAPH_EDGES:
+        raise ValueError(f"边数超过上限（{MAX_GRAPH_EDGES}）")
+
+    nodes = []
+    seen_ids = set()
+    for index, raw in enumerate(raw_nodes):
+        if not isinstance(raw, dict):
+            raise ValueError(f"第 {index + 1} 个节点格式错误")
+        external_id = raw.get("id")
+        if external_id is None:
+            external_id = raw.get("external_id")
+        if not isinstance(external_id, (str, int)) or not str(external_id).strip():
+            raise ValueError(f"第 {index + 1} 个节点缺少 id")
+        external_id = str(external_id).strip()
+        if external_id in seen_ids:
+            raise ValueError(f"节点 id 重复: {external_id}")
+        seen_ids.add(external_id)
+
+        node_name = raw.get("name")
+        if not isinstance(node_name, str) or not node_name.strip():
+            raise ValueError(f"节点 {external_id} 缺少名称")
+        node_name = node_name.strip()[:200]
+
+        parent = raw.get("parent_id")
+        if parent is None:
+            parent = raw.get("parent_external_id")
+        if parent in (None, "", 0, "0"):
+            parent = None
+        else:
+            parent = str(parent).strip()
+
+        description = raw.get("description") or ""
+        if not isinstance(description, str):
+            description = str(description)
+        description = description.strip()[:2000]
+
+        node_type = raw.get("type") or raw.get("node_type") or ""
+        node_type = str(node_type).strip()[:50]
+
+        try:
+            level = int(raw.get("level") or 0)
+        except (TypeError, ValueError):
+            level = 0
+
+        try:
+            sort_order = int(raw.get("sort_order")) if raw.get("sort_order") is not None else index
+        except (TypeError, ValueError):
+            sort_order = index
+
+        metadata = raw.get("metadata")
+        if metadata is None:
+            metadata = {}
+        if not isinstance(metadata, dict):
+            raise ValueError(f"节点 {external_id} 的 metadata 必须是对象")
+        try:
+            meta_size = len(json.dumps(metadata, ensure_ascii=False).encode())
+        except (TypeError, ValueError):
+            raise ValueError(f"节点 {external_id} 的 metadata 包含不可序列化的值")
+        if meta_size > MAX_NODE_METADATA_BYTES:
+            raise ValueError(f"节点 {external_id} 的 metadata 超过 10KB")
+
+        nodes.append({
+            "external_id": external_id,
+            "parent_external_id": parent,
+            "name": node_name,
+            "level": level,
+            "node_type": node_type,
+            "description": description,
+            "sort_order": sort_order,
+            "metadata": metadata,
+        })
+
+    id_set = {node["external_id"] for node in nodes}
+    for node in nodes:
+        parent = node["parent_external_id"]
+        if parent is None:
+            continue
+        if parent == node["external_id"]:
+            raise ValueError(f"节点不能以自己为父节点: {node['external_id']}")
+        if parent not in id_set:
+            raise ValueError(f"节点 {node['external_id']} 的父节点不存在: {parent}")
+
+    parent_map = {node["external_id"]: node["parent_external_id"] for node in nodes}
+    state = {}
+    for start in parent_map:
+        if state.get(start) == 2:
+            continue
+        chain = []
+        current = start
+        while current and state.get(current) != 2:
+            if state.get(current) == 1:
+                raise ValueError(f"节点层级存在循环: {current}")
+            state[current] = 1
+            chain.append(current)
+            current = parent_map.get(current)
+        for node_id in chain:
+            state[node_id] = 2
+
+    depth_cache = {}
+    for start in parent_map:
+        if start in depth_cache:
+            continue
+        chain = []
+        current = start
+        while current and current not in depth_cache:
+            chain.append(current)
+            current = parent_map.get(current)
+        depth = depth_cache.get(current, 0) if current else 0
+        for node_id in reversed(chain):
+            depth += 1
+            depth_cache[node_id] = depth
+
+    for node in nodes:
+        if node["level"] <= 0:
+            node["level"] = depth_cache.get(node["external_id"], 1)
+        node["level"] = max(1, min(20, node["level"]))
+        if not node["node_type"]:
+            node["node_type"] = _infer_node_type(node["level"])
+
+    edges = []
+    seen_edges = set()
+    for index, raw in enumerate(raw_edges):
+        if not isinstance(raw, dict):
+            raise ValueError(f"第 {index + 1} 条边格式错误")
+        edge_source = raw.get("source", raw.get("source_id"))
+        edge_target = raw.get("target", raw.get("target_id"))
+        if edge_source is None or edge_target is None:
+            raise ValueError(f"第 {index + 1} 条边缺少 source/target")
+        edge_source, edge_target = str(edge_source).strip(), str(edge_target).strip()
+        if edge_source not in id_set or edge_target not in id_set:
+            raise ValueError(f"第 {index + 1} 条边引用了不存在的节点")
+        if edge_source == edge_target:
+            raise ValueError(f"第 {index + 1} 条边不能自环")
+        relation = str(raw.get("relation") or "related").strip()[:50] or "related"
+        try:
+            weight = float(raw.get("weight", 1))
+        except (TypeError, ValueError):
+            raise ValueError(f"第 {index + 1} 条边 weight 必须是数字")
+        metadata = raw.get("metadata")
+        if metadata is None:
+            metadata = {}
+        if not isinstance(metadata, dict):
+            raise ValueError(f"第 {index + 1} 条边 metadata 必须是对象")
+        try:
+            meta_size = len(json.dumps(metadata, ensure_ascii=False).encode())
+        except (TypeError, ValueError):
+            raise ValueError(f"第 {index + 1} 条边 metadata 包含不可序列化的值")
+        if meta_size > MAX_EDGE_METADATA_BYTES:
+            raise ValueError(f"第 {index + 1} 条边 metadata 超过 5KB")
+        key = (edge_source, edge_target, relation)
+        if key in seen_edges:
+            continue
+        seen_edges.add(key)
+        edges.append({
+            "source": edge_source,
+            "target": edge_target,
+            "relation": relation,
+            "weight": weight,
+            "metadata": metadata,
+        })
+
+    return {
+        "graph_type": graph_type,
+        "name": name,
+        "source": source,
+        "source_url": source_url,
+        "nodes": nodes,
+        "edges": edges,
     }
 
 
@@ -154,7 +378,9 @@ def create_app(config: Config = None) -> Flask:
         course = store.get_course_with_stats(course_id)
         if course is None:
             return jsonify({"error": "课程不存在"}), 404
-        return jsonify(_course_public(course))
+        payload = _course_public(course)
+        payload["graph"] = _graph_summary_public(store.get_graph_summary(course_id))
+        return jsonify(payload)
 
     @app.patch("/api/courses/<course_id>")
     def update_course(course_id):
@@ -185,6 +411,41 @@ def create_app(config: Config = None) -> Flask:
             manager.delete_job(job_id)
         store.delete_course(course_id)
         return jsonify({"ok": True, "deleted_videos": len(job_ids)})
+
+    # ---- 知识图谱 ----
+
+    @app.get("/api/courses/<course_id>/graph")
+    def get_course_graph(course_id):
+        if store.get_course(course_id) is None:
+            return jsonify({"error": "课程不存在"}), 404
+        data = store.get_graph_data(course_id)
+        if data is None:
+            return jsonify({"error": "课程还没有知识图谱"}), 404
+        data["graph"] = _graph_summary_public(data["graph"])
+        return jsonify(data)
+
+    @app.post("/api/courses/<course_id>/graph/import")
+    def import_course_graph(course_id):
+        course = store.get_course(course_id)
+        if course is None:
+            return jsonify({"error": "课程不存在"}), 404
+        if request.content_length and request.content_length > MAX_GRAPH_JSON_BYTES:
+            return jsonify({"error": "知识图谱 JSON 超过 20MB 限制"}), 413
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "请提交 JSON 对象"}), 400
+        try:
+            normalized = _normalize_graph_payload(payload, course["name"])
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        store.replace_graph(course_id, **normalized)
+        summary = store.get_graph_summary(course_id, normalized["graph_type"])
+        return jsonify({
+            "ok": True,
+            "graph": _graph_summary_public(summary),
+            "nodes": len(normalized["nodes"]),
+            "edges": len(normalized["edges"]),
+        }), 201
 
     # ---- 任务 ----
 

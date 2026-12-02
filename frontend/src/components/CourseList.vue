@@ -55,6 +55,15 @@ const emit = defineEmits(['open', 'edit', 'delete'])
             {{ course.description || '暂无课程描述' }}
           </p>
           <div class="d-flex flex-wrap ga-2 mt-4">
+            <v-chip
+              v-if="course.graph_node_count"
+              size="small"
+              color="secondary"
+              variant="tonal"
+              prepend-icon="mdi-graph-outline"
+            >
+              图谱 {{ course.graph_node_count }} 节点
+            </v-chip>
             <v-chip v-if="course.active_count" size="small" color="warning" variant="tonal">
               {{ course.active_count }} 个处理中
             </v-chip>

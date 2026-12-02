@@ -318,6 +318,100 @@ class ApiTest(unittest.TestCase):
             404,
         )
 
+    @staticmethod
+    def _graph_payload() -> dict:
+        return {
+            "version": 1,
+            "graph": {"type": "knowledge", "name": "线性代数知识图谱", "source": "test"},
+            "nodes": [
+                {"id": "root", "name": "线性代数", "level": 1, "type": "course"},
+                {"id": "ch1", "parent_id": "root", "name": "行列式", "level": 2, "type": "chapter"},
+                {"id": "p1", "parent_id": "ch1", "name": "二阶行列式", "level": 4,
+                 "description": "二阶行列式的定义",
+                 "metadata": {"hasResource": 1, "masteryValue": 0.5}},
+            ],
+            "edges": [
+                {"source": "p1", "target": "ch1", "relation": "related", "weight": 0.8}
+            ],
+        }
+
+    def test_graph_import_and_fetch(self):
+        resp = self.client.post(
+            f"/api/courses/{self.course_id}/graph/import", json=self._graph_payload()
+        )
+        self.assertEqual(resp.status_code, 201, resp.get_json())
+        body = resp.get_json()
+        self.assertEqual(body["nodes"], 3)
+        self.assertEqual(body["edges"], 1)
+        self.assertEqual(body["graph"]["node_count"], 3)
+        self.assertEqual(body["graph"]["edge_count"], 1)
+
+        graph = self.client.get(f"/api/courses/{self.course_id}/graph").get_json()
+        self.assertEqual(graph["graph"]["name"], "线性代数知识图谱")
+        self.assertEqual(graph["graph"]["source"], "test")
+        nodes = {n["external_id"]: n for n in graph["nodes"]}
+        self.assertEqual(nodes["root"]["node_type"], "course")
+        self.assertEqual(nodes["ch1"]["node_type"], "chapter")
+        self.assertEqual(nodes["p1"]["node_type"], "knowledge_point")
+        self.assertIsNone(nodes["root"]["parent_id"])
+        self.assertEqual(nodes["ch1"]["parent_id"], nodes["root"]["id"])
+        self.assertEqual(nodes["p1"]["parent_id"], nodes["ch1"]["id"])
+        self.assertEqual(nodes["p1"]["metadata"]["hasResource"], 1)
+        edge = graph["edges"][0]
+        self.assertEqual(edge["source_id"], nodes["p1"]["id"])
+        self.assertEqual(edge["target_id"], nodes["ch1"]["id"])
+        self.assertEqual(edge["relation"], "related")
+
+        detail = self.client.get(f"/api/courses/{self.course_id}").get_json()
+        self.assertEqual(detail["graph"]["node_count"], 3)
+        self.assertEqual(detail["graph_node_count"], 3)
+        courses = self.client.get("/api/courses").get_json()
+        row = next(c for c in courses if c["id"] == self.course_id)
+        self.assertEqual(row["graph_node_count"], 3)
+
+        # 重新导入会整体替换旧图谱
+        replacement = {
+            "graph": {"name": "小图谱"},
+            "nodes": [{"id": "only", "name": "唯一节点"}],
+            "edges": [],
+        }
+        resp = self.client.post(
+            f"/api/courses/{self.course_id}/graph/import", json=replacement
+        )
+        self.assertEqual(resp.status_code, 201, resp.get_json())
+        graph2 = self.client.get(f"/api/courses/{self.course_id}/graph").get_json()
+        self.assertEqual(len(graph2["nodes"]), 1)
+        self.assertEqual(graph2["nodes"][0]["level"], 1)
+        self.assertEqual(graph2["nodes"][0]["node_type"], "course")
+        self.assertEqual(graph2["graph"]["edge_count"], 0)
+
+    def test_graph_import_validation(self):
+        url = f"/api/courses/{self.course_id}/graph/import"
+        cases = [
+            ({"nodes": []}, "nodes 不能为空"),
+            ({"graph": {"type": "bad"}, "nodes": [{"id": "a", "name": "A"}]}, "不支持的图谱类型"),
+            ({"nodes": [{"name": "x"}]}, "缺少 id"),
+            ({"nodes": [{"id": "a", "name": "A"}, {"id": "a", "name": "B"}]}, "重复"),
+            ({"nodes": [{"id": "a", "name": "A", "parent_id": "nope"}]}, "父节点不存在"),
+            ({"nodes": [{"id": "a", "name": "A", "parent_id": "b"},
+                        {"id": "b", "name": "B", "parent_id": "a"}]}, "循环"),
+            ({"nodes": [{"id": "a", "name": "A"}],
+              "edges": [{"source": "a", "target": "nope"}]}, "不存在的节点"),
+            ({"nodes": [{"id": "a", "name": "A"}],
+              "edges": [{"source": "a", "target": "a"}]}, "自环"),
+        ]
+        for payload, needle in cases:
+            resp = self.client.post(url, json=payload)
+            self.assertEqual(resp.status_code, 400, (payload, resp.get_json()))
+            self.assertIn(needle, resp.get_json()["error"])
+
+        self.assertEqual(self.client.get(f"/api/courses/{self.course_id}/graph").status_code, 404)
+        resp = self.client.post(
+            "/api/courses/nope/graph/import",
+            json={"nodes": [{"id": "a", "name": "A"}]},
+        )
+        self.assertEqual(resp.status_code, 404)
+
     def test_delete_course_blocked_when_active(self):
         store = self.app.extensions["store"]
         store.create(

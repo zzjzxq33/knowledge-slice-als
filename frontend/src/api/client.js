@@ -28,6 +28,14 @@ export async function deleteCourse(id) {
   return (await api.delete(`/courses/${id}`)).data
 }
 
+export async function getCourseGraph(courseId) {
+  return (await api.get(`/courses/${courseId}/graph`)).data
+}
+
+export async function importCourseGraph(courseId, payload) {
+  return (await api.post(`/courses/${courseId}/graph/import`, payload)).data
+}
+
 // ---- 转写任务 ----
 
 export async function listJobs(courseId) {

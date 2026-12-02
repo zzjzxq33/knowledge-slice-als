@@ -1,4 +1,5 @@
-"""SQLite 存储：课程 + 转写任务。每次操作使用独立连接，线程安全。"""
+"""SQLite 存储：课程、转写任务与知识图谱。每次操作使用独立连接，线程安全。"""
+import json
 import sqlite3
 import threading
 import uuid
@@ -16,10 +17,20 @@ SELECT
     COALESCE(SUM(CASE WHEN j.status IN ('pending','extracting','transcribing') THEN 1 ELSE 0 END), 0) AS active_count,
     COALESCE(SUM(CASE WHEN j.status = 'failed' THEN 1 ELSE 0 END), 0) AS failed_count,
     COALESCE(SUM(j.duration), 0) AS total_duration,
-    COALESCE(MAX(j.updated_at), c.updated_at) AS last_activity
+    COALESCE(MAX(j.updated_at), c.updated_at) AS last_activity,
+    (SELECT COUNT(*) FROM graph_nodes gn
+      WHERE gn.graph_id = (SELECT cg.id FROM course_graphs cg
+                            WHERE cg.course_id = c.id AND cg.graph_type = 'knowledge')) AS graph_node_count
 FROM courses c
 LEFT JOIN jobs j ON j.course_id = c.id
 """
+
+
+def _load_json(text, default=None):
+    try:
+        return json.loads(text or "")
+    except (json.JSONDecodeError, TypeError):
+        return {} if default is None else default
 
 
 def utcnow_iso() -> str:
@@ -103,6 +114,68 @@ class JobStore:
                     conn.execute(
                         "CREATE INDEX IF NOT EXISTS idx_jobs_course_id ON jobs(course_id)"
                     )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS course_graphs (
+                            id          TEXT PRIMARY KEY,
+                            course_id   TEXT NOT NULL,
+                            graph_type  TEXT NOT NULL DEFAULT 'knowledge',
+                            name        TEXT NOT NULL,
+                            source      TEXT NOT NULL DEFAULT '',
+                            source_url  TEXT NOT NULL DEFAULT '',
+                            created_at  TEXT NOT NULL,
+                            updated_at  TEXT NOT NULL,
+                            UNIQUE(course_id, graph_type)
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS graph_nodes (
+                            id          TEXT PRIMARY KEY,
+                            graph_id    TEXT NOT NULL,
+                            external_id TEXT NOT NULL,
+                            parent_id   TEXT,
+                            name        TEXT NOT NULL,
+                            node_type   TEXT NOT NULL DEFAULT 'knowledge_point',
+                            level       INTEGER NOT NULL DEFAULT 1,
+                            description TEXT NOT NULL DEFAULT '',
+                            sort_order  INTEGER NOT NULL DEFAULT 0,
+                            metadata    TEXT NOT NULL DEFAULT '{}',
+                            created_at  TEXT NOT NULL,
+                            updated_at  TEXT NOT NULL
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS graph_edges (
+                            id          TEXT PRIMARY KEY,
+                            graph_id    TEXT NOT NULL,
+                            source_id   TEXT NOT NULL,
+                            target_id   TEXT NOT NULL,
+                            relation    TEXT NOT NULL DEFAULT 'related',
+                            weight      REAL NOT NULL DEFAULT 1,
+                            metadata    TEXT NOT NULL DEFAULT '{}',
+                            created_at  TEXT NOT NULL
+                        )
+                        """
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_graph_nodes_graph ON graph_nodes(graph_id)"
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_graph_nodes_parent ON graph_nodes(graph_id, parent_id)"
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_graph_edges_graph ON graph_edges(graph_id)"
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_graph_edges_source ON graph_edges(source_id)"
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_graph_edges_target ON graph_edges(target_id)"
+                    )
                     self._migrate_orphan_jobs(conn)
             finally:
                 conn.close()
@@ -180,6 +253,110 @@ class JobStore:
             (course_id, *ACTIVE_STATUSES),
         )
         return rows[0]["n"] if rows else 0
+
+    # ---- 知识图谱 ----
+
+    def get_graph(self, course_id: str, graph_type: str = "knowledge") -> dict | None:
+        rows = self._read(
+            "SELECT * FROM course_graphs WHERE course_id = ? AND graph_type = ?",
+            (course_id, graph_type),
+        )
+        return rows[0] if rows else None
+
+    def get_graph_summary(self, course_id: str, graph_type: str = "knowledge") -> dict | None:
+        graph = self.get_graph(course_id, graph_type)
+        if graph is None:
+            return None
+        counts = self._read(
+            "SELECT (SELECT COUNT(*) FROM graph_nodes WHERE graph_id = ?) AS node_count, "
+            "(SELECT COUNT(*) FROM graph_edges WHERE graph_id = ?) AS edge_count",
+            (graph["id"], graph["id"]),
+        )[0]
+        return {**graph, **counts}
+
+    def get_graph_data(self, course_id: str, graph_type: str = "knowledge") -> dict | None:
+        graph = self.get_graph_summary(course_id, graph_type)
+        if graph is None:
+            return None
+        nodes = self._read(
+            "SELECT * FROM graph_nodes WHERE graph_id = ? ORDER BY level, sort_order, name",
+            (graph["id"],),
+        )
+        edges = self._read(
+            "SELECT * FROM graph_edges WHERE graph_id = ? ORDER BY created_at",
+            (graph["id"],),
+        )
+        for node in nodes:
+            node["metadata"] = _load_json(node.get("metadata"))
+        for edge in edges:
+            edge["metadata"] = _load_json(edge.get("metadata"))
+        return {"graph": graph, "nodes": nodes, "edges": edges}
+
+    def replace_graph(self, course_id: str, graph_type: str, name: str, source: str,
+                      source_url: str, nodes: list[dict], edges: list[dict]) -> str:
+        """整体替换课程图谱；节点使用 external_id 建立父子/边映射。"""
+        now = utcnow_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    row = conn.execute(
+                        "SELECT id FROM course_graphs WHERE course_id = ? AND graph_type = ?",
+                        (course_id, graph_type),
+                    ).fetchone()
+                    if row:
+                        graph_id = row["id"]
+                        conn.execute("DELETE FROM graph_edges WHERE graph_id = ?", (graph_id,))
+                        conn.execute("DELETE FROM graph_nodes WHERE graph_id = ?", (graph_id,))
+                        conn.execute(
+                            "UPDATE course_graphs SET name = ?, source = ?, source_url = ?, "
+                            "updated_at = ? WHERE id = ?",
+                            (name, source, source_url, now, graph_id),
+                        )
+                    else:
+                        graph_id = uuid.uuid4().hex
+                        conn.execute(
+                            "INSERT INTO course_graphs (id, course_id, graph_type, name, source, "
+                            "source_url, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            (graph_id, course_id, graph_type, name, source, source_url, now, now),
+                        )
+
+                    id_map = {}
+                    for node in nodes:
+                        internal_id = uuid.uuid4().hex
+                        id_map[node["external_id"]] = internal_id
+                        conn.execute(
+                            "INSERT INTO graph_nodes (id, graph_id, external_id, parent_id, name, "
+                            "node_type, level, description, sort_order, metadata, created_at, updated_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                internal_id, graph_id, node["external_id"], None, node["name"],
+                                node["node_type"], node["level"], node["description"],
+                                node["sort_order"],
+                                json.dumps(node["metadata"], ensure_ascii=False), now, now,
+                            ),
+                        )
+                    for node in nodes:
+                        parent_external = node.get("parent_external_id")
+                        if parent_external:
+                            conn.execute(
+                                "UPDATE graph_nodes SET parent_id = ? WHERE id = ?",
+                                (id_map[parent_external], id_map[node["external_id"]]),
+                            )
+                    for edge in edges:
+                        conn.execute(
+                            "INSERT INTO graph_edges (id, graph_id, source_id, target_id, relation, "
+                            "weight, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                uuid.uuid4().hex, graph_id,
+                                id_map[edge["source"]], id_map[edge["target"]],
+                                edge["relation"], edge["weight"],
+                                json.dumps(edge["metadata"], ensure_ascii=False), now,
+                            ),
+                        )
+                return graph_id
+            finally:
+                conn.close()
 
     # ---- 转写任务 ----
 
