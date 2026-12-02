@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { getJob, getResult, jobExportUrl, jobVideoUrl, retryJob } from '../api/client'
+import MoveVideoDialog from '../components/MoveVideoDialog.vue'
 import { PROVIDER_LABELS, formatTime, highlightHtml, statusMeta } from '../utils/format'
 
 const props = defineProps({ id: { type: String, required: true } })
@@ -18,6 +19,7 @@ const snackbar = ref(false)
 const snackText = ref('')
 const videoEl = ref(null)
 const retrying = ref(false)
+const moveOpen = ref(false)
 let pollTimer = null
 
 const terminal = computed(() => job.value && ['completed', 'failed'].includes(job.value.status))
@@ -131,6 +133,11 @@ async function retry() {
   }
 }
 
+function onMoved(updated) {
+  job.value = updated
+  showSnack(`已移动到「${updated.course_name}」`)
+}
+
 function showSnack(text) {
   snackText.value = text
   snackbar.value = true
@@ -173,6 +180,14 @@ onUnmounted(stopPolling)
         >
           {{ job.course_name }}
         </v-chip>
+        <v-btn
+          v-if="job.course_id"
+          icon="mdi-folder-move-outline"
+          size="small"
+          variant="text"
+          title="移动到其他课程"
+          @click="moveOpen = true"
+        />
         <v-chip size="small" :color="meta.color" variant="tonal">
           <v-icon start :icon="meta.icon" size="16" />
           {{ meta.label }}
@@ -344,6 +359,13 @@ onUnmounted(stopPolling)
         </v-col>
       </v-row>
     </template>
+
+    <MoveVideoDialog
+      v-model="moveOpen"
+      :job="job"
+      :current-course-id="job?.course_id || ''"
+      @moved="onMoved"
+    />
 
     <v-snackbar v-model="snackbar" :timeout="3000" location="bottom">
       {{ snackText }}

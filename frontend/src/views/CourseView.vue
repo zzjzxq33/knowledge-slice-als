@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { deleteCourse, deleteJob, getCourse, listJobs } from '../api/client'
 import CourseFormDialog from '../components/CourseFormDialog.vue'
 import JobList from '../components/JobList.vue'
+import MoveVideoDialog from '../components/MoveVideoDialog.vue'
 import UploadPanel from '../components/UploadPanel.vue'
 import { formatTime } from '../utils/format'
 
@@ -17,6 +18,8 @@ const error = ref('')
 const formOpen = ref(false)
 const deleteOpen = ref(false)
 const deleting = ref(false)
+const moveOpen = ref(false)
+const moveTarget = ref(null)
 const snackbar = ref(false)
 const snackText = ref('')
 let pollTimer = null
@@ -46,6 +49,16 @@ function showSnack(text) {
 
 function openJob(job) {
   router.push({ name: 'job', params: { id: job.id } })
+}
+
+function openMove(job) {
+  moveTarget.value = job
+  moveOpen.value = true
+}
+
+function onMoved(updated) {
+  showSnack(`已移动到「${updated.course_name}」`)
+  refresh()
 }
 
 function onUploaded() {
@@ -163,6 +176,7 @@ onUnmounted(() => {
             empty-title="课程里还没有视频"
             empty-hint="上传视频后会自动转写，并在这里显示进度与文字稿入口"
             @open="openJob"
+            @move="openMove"
             @delete="onDeleteJob"
             @refresh="refresh"
           />
@@ -171,6 +185,13 @@ onUnmounted(() => {
     </template>
 
     <CourseFormDialog v-model="formOpen" :course="course" @saved="onCourseSaved" />
+
+    <MoveVideoDialog
+      v-model="moveOpen"
+      :job="moveTarget"
+      :current-course-id="course?.id || ''"
+      @moved="onMoved"
+    />
 
     <v-dialog v-model="deleteOpen" max-width="460">
       <v-card class="pa-2">

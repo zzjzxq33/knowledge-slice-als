@@ -266,6 +266,58 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/transcriptions/{job['id']}").status_code, 404)
         self.assertEqual(self.client.delete("/api/courses/nope").status_code, 404)
 
+    def test_move_job_between_courses(self):
+        target = self.client.post(
+            "/api/courses", json={"name": "目标课程"}
+        ).get_json()
+        video = self.root / "move.mp4"
+        make_test_video(video, seconds=2)
+        job = self._upload(video)
+        self._wait_complete(job["id"])
+
+        resp = self.client.patch(
+            f"/api/transcriptions/{job['id']}", json={"course_id": target["id"]}
+        )
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        moved = resp.get_json()
+        self.assertEqual(moved["course_id"], target["id"])
+        self.assertEqual(moved["course_name"], "目标课程")
+
+        source = self.client.get(f"/api/courses/{self.course_id}").get_json()
+        destination = self.client.get(f"/api/courses/{target['id']}").get_json()
+        self.assertEqual(source["video_count"], 0)
+        self.assertEqual(destination["video_count"], 1)
+        self.assertEqual(destination["completed_count"], 1)
+        self.assertEqual(
+            len(self.client.get(f"/api/transcriptions?course_id={target['id']}").get_json()), 1
+        )
+        self.assertEqual(
+            len(self.client.get(f"/api/transcriptions?course_id={self.course_id}").get_json()), 0
+        )
+
+        # 同课程重复移动保持幂等
+        again = self.client.patch(
+            f"/api/transcriptions/{job['id']}", json={"course_id": target["id"]}
+        )
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.get_json()["course_id"], target["id"])
+        # 参数校验
+        self.assertEqual(
+            self.client.patch(
+                f"/api/transcriptions/{job['id']}", json={"course_id": "nope"}
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/transcriptions/{job['id']}", json={}).status_code, 400
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/transcriptions/nope", json={"course_id": target["id"]}
+            ).status_code,
+            404,
+        )
+
     def test_delete_course_blocked_when_active(self):
         store = self.app.extensions["store"]
         store.create(

@@ -8,7 +8,7 @@ defineProps({
   emptyTitle: { type: String, default: '还没有转写任务' },
   emptyHint: { type: String, default: '上传一个视频，自动分离音轨并生成带时间轴的文字稿' },
 })
-const emit = defineEmits(['open', 'delete', 'refresh'])
+const emit = defineEmits(['open', 'delete', 'move', 'refresh'])
 
 const confirmTarget = ref(null)
 
@@ -67,6 +67,13 @@ function confirmDelete() {
                 {{ Math.round(job.progress) }}%
               </template>
             </v-chip>
+            <v-icon
+              icon="mdi-folder-move-outline"
+              size="20"
+              color="grey"
+              title="移动到其他课程"
+              @click.stop="emit('move', job)"
+            />
             <v-icon
               icon="mdi-delete-outline"
               size="20"

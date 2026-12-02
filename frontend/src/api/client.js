@@ -43,6 +43,10 @@ export async function deleteJob(id) {
   return (await api.delete(`/transcriptions/${id}`)).data
 }
 
+export async function moveJob(id, courseId) {
+  return (await api.patch(`/transcriptions/${id}`, { course_id: courseId })).data
+}
+
 export async function getResult(id) {
   return (await api.get(`/transcriptions/${id}/result`)).data
 }

@@ -311,6 +311,24 @@ def create_app(config: Config = None) -> Flask:
         # conditional=True 支持 Range 请求，前端 video 标签拖动进度条依赖它
         return send_file(video_path, mimetype=mimetype, conditional=True)
 
+    @app.patch("/api/transcriptions/<job_id>")
+    def update_transcription(job_id):
+        """移动视频到其他课程。"""
+        job = store.get(job_id)
+        if job is None:
+            return jsonify({"error": "任务不存在"}), 404
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "请求体必须是 JSON 对象"}), 400
+        course_id = data.get("course_id")
+        if not isinstance(course_id, str) or not course_id.strip():
+            return jsonify({"error": "请选择目标课程"}), 400
+        course_id = course_id.strip()
+        if store.get_course(course_id) is None:
+            return jsonify({"error": "目标课程不存在"}), 400
+        store.update(job_id, course_id=course_id)
+        return jsonify(_public(store.get(job_id)))
+
     @app.post("/api/transcriptions/<job_id>/retry")
     def retry_transcription(job_id):
         job = store.get(job_id)

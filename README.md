@@ -8,6 +8,7 @@
 ## 功能
 
 - **课程化管理**：首页展示课程列表，每个课程可包含多个视频；支持新建、改名、删除课程
+- 视频可在课程之间移动（课程视频列表或视频详情页均可操作）
 - 删除课程会级联删除课程内视频与文字稿；有正在处理的任务时禁止删除
 - 课程内视频上传（MP4 / MOV / MKV / AVI / WEBM 等），上传上限可配置
 - ffmpeg 自动提取音轨，统一转为 16kHz 单声道 PCM，并带进度回报
@@ -115,6 +116,7 @@ ENABLE_MOCK_PROVIDER=1        # 前端出现「模拟转写」选项，无需密
 | GET | `/api/transcriptions/<id>/result` | 带时间轴的文字稿 |
 | GET | `/api/transcriptions/<id>/export?format=srt\|vtt\|txt` | 导出字幕 |
 | GET | `/api/transcriptions/<id>/video` | 视频回放（支持 Range） |
+| PATCH | `/api/transcriptions/<id>` | 移动视频到其他课程（JSON：`course_id`） |
 | POST | `/api/transcriptions/<id>/retry` | 失败任务重试（复用已上传视频，无需重新上传） |
 | DELETE | `/api/transcriptions/<id>` | 删除任务及文件 |
 | GET | `/api/config` | 服务商可用性、上传限制等 |
@@ -149,13 +151,14 @@ frontend/
   src/views/JobView.vue         播放器 + 时间轴文字稿联动
   src/components/CourseList.vue        课程卡片
   src/components/CourseFormDialog.vue  新建/编辑课程弹窗
+  src/components/MoveVideoDialog.vue   移动视频到其他课程
 ```
 
 ## 常见问题
 
 - **浏览器放不了 MKV / HEVC 视频**：文字稿与时间轴不受影响，页面会提示可本地播放对照。
 - **上传超时 / 文件过大**：调大 `MAX_UPLOAD_MB`；如经 nginx 反代需同步调大 `client_max_body_size`。
-- **旧数据**：升级后原有视频会自动归入「未分类课程」，可直接重命名该课程。
+- **旧数据**：升级后原有视频会自动归入「未分类课程」，可直接重命名该课程，或把视频移动到新课程。
 - **服务重启后任务中断**：重启时后端会自动把未完成任务重新排队。
 - **删除课程**：课程内视频与文字稿会被一并删除；若有视频正在处理，需等待完成后再删除。
 - **任务失败**：在任务详情页点击「重新转写」，会复用已上传的视频重新执行，无需再次上传。
